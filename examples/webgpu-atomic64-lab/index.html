@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>wasm-spatial-core — WebGPU atomic-vec2u-min-max lab</title>
+  <style>
+    :root {
+      --bg: #0d1117;
+      --card: #161b22;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent: #58a6ff;
+      --green: #3fb950;
+      --orange: #d29922;
+      --red: #f85149;
+      --purple: #bc8cff;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.55;
+    }
+    .wrap { max-width: 1120px; margin: 0 auto; padding: 1.5rem 1.5rem 3rem; }
+    h1 {
+      font-size: 1.45rem;
+      font-weight: 700;
+      background: linear-gradient(135deg, var(--accent), var(--purple));
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      background-clip: text;
+    }
+    .lede { color: var(--muted); margin: 0.4rem 0 1rem; font-size: 0.92rem; }
+    .banner {
+      border: 1px solid rgba(210,153,34,0.45);
+      background: rgba(210,153,34,0.08);
+      color: var(--orange);
+      border-radius: 8px;
+      padding: 0.7rem 1rem;
+      font-size: 0.82rem;
+      margin-bottom: 1rem;
+    }
+    .banner strong { color: var(--text); }
+    .row { display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: center; margin: 0.75rem 0 1rem; }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 0.2rem 0.65rem;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      font-weight: 650;
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .badge-yes { background: rgba(63,185,80,0.15); color: var(--green); border-color: transparent; }
+    .badge-no { background: rgba(248,81,73,0.15); color: var(--red); border-color: transparent; }
+    .badge-warn { background: rgba(210,153,34,0.15); color: var(--orange); border-color: transparent; }
+    .badge-muted { background: rgba(88,166,255,0.08); color: var(--accent); }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+    @media (max-width: 800px) { .grid { grid-template-columns: 1fr; } }
+    .panel {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 1rem 1.1rem;
+    }
+    .panel h2 { font-size: 0.88rem; margin-bottom: 0.65rem; color: var(--accent); }
+    label { display: block; color: var(--muted); font-size: 0.78rem; margin: 0.45rem 0 0.2rem; }
+    select {
+      width: 100%;
+      background: #010409;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 0.4rem 0.6rem;
+      font: inherit;
+    }
+    .check { display: flex; gap: 0.45rem; align-items: center; margin-top: 0.7rem; font-size: 0.8rem; color: var(--muted); }
+    button {
+      background: #21262d;
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 0.45rem 0.9rem;
+      border-radius: 6px;
+      font: inherit;
+      cursor: pointer;
+    }
+    button:hover { border-color: var(--accent); }
+    button.primary {
+      background: linear-gradient(135deg, #238636, #2ea043);
+      border-color: #238636;
+      color: #fff;
+      font-weight: 650;
+    }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .actions { display: flex; gap: 0.5rem; margin-top: 0.85rem; }
+    canvas {
+      width: 100%;
+      height: auto;
+      image-rendering: pixelated;
+      background: #010409;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 0.8rem; }
+    th, td { text-align: left; padding: 0.35rem 0.45rem; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { color: var(--muted); font-weight: 550; }
+    #compareBody th { width: 34%; }
+    tr.ok td { color: var(--green); }
+    tr.bad td { color: var(--red); }
+    pre, .log {
+      background: #010409;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 0.75rem;
+      font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+      font-size: 0.72rem;
+      color: var(--muted);
+      overflow: auto;
+      max-height: 280px;
+      white-space: pre-wrap;
+    }
+    .callout {
+      font-size: 0.82rem;
+      color: var(--muted);
+    }
+    .callout code {
+      font-size: 0.78rem;
+      background: rgba(0,0,0,0.35);
+      padding: 0.05rem 0.3rem;
+      border-radius: 3px;
+    }
+    #fatal {
+      margin: 0.75rem 0;
+      padding: 0.75rem 1rem;
+      border-radius: 8px;
+      background: rgba(248,81,73,0.12);
+      color: var(--red);
+      font-size: 0.82rem;
+      white-space: pre-wrap;
+    }
+    a { color: var(--accent); }
+  </style>
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"
+    }
+  }
+  </script>
+</head>
+<body>
+  <div class="wrap">
+    <h1>WebGPU atomic-vec2u-min-max lab</h1>
+    <p class="lede">
+      Disposable compute-splat experiment (proposal §4 option 3b). Packs
+      <strong>depth in the high 32 bits</strong> and <strong>point id in the low 32 bits</strong>,
+      then <code>atomicStoreMin</code> picks the per-bin winner. Not a product viewer.
+      Delete <code>examples/webgpu-atomic64-lab/</code> and the npm public API is unchanged.
+    </p>
+
+    <div class="banner">
+      <strong>Lab, not production.</strong>
+      Does not change GIS Toolbox, terrio, or three.js production rendering.
+      Triangle visibility-buffer / Nanite is out of scope.
+      Availability is <code>adapter.features.has("atomic-vec2u-min-max")</code> — not a Chrome version check.
+      Firefox and Safari do not ship this feature.
+    </div>
+
+    <div class="row">
+      <span class="badge badge-warn">disposable lab</span>
+      <span class="badge badge-muted" id="featureBadge">feature: detecting…</span>
+      <span class="badge badge-muted" id="statusBadge">status: idle</span>
+    </div>
+
+    <div id="fatal" hidden></div>
+
+    <div class="grid">
+      <div class="panel">
+        <h2>Run</h2>
+        <label for="pointCount">Synthetic point count N</label>
+        <select id="pointCount">
+          <option value="4096">4,096</option>
+          <option value="16384">16,384</option>
+          <option value="65536" selected>65,536</option>
+          <option value="262144">262,144</option>
+          <option value="524288">524,288</option>
+        </select>
+        <label for="binWidth">Bin width</label>
+        <select id="binWidth">
+          <option value="32">32</option>
+          <option value="64" selected>64</option>
+          <option value="128">128</option>
+        </select>
+        <label for="binHeight">Bin height</label>
+        <select id="binHeight">
+          <option value="32">32</option>
+          <option value="64" selected>64</option>
+          <option value="128">128</option>
+        </select>
+        <label class="check">
+          <input type="checkbox" id="includeThree" />
+          Also time in-repo three.js Points (same CDN as <a href="../point-cloud-demo/index.html">point-cloud-demo</a>; not GIS Toolbox)
+        </label>
+        <div class="actions">
+          <button class="primary" id="runBtn">Run splat</button>
+          <button id="copyBtn" type="button">Copy JSON</button>
+        </div>
+        <p class="callout" style="margin-top:0.75rem">
+          If the feature is missing the page stays up, shows <strong>unsupported</strong>,
+          and still runs the CPU reference. Auto-runs on load (<code>?autorun=0</code> to skip).
+        </p>
+      </div>
+
+      <div class="panel">
+        <h2>Semantics (official, 2026-12-16)</h2>
+        <p class="callout">
+          <code>atomic&lt;vec2u&gt;</code> is a 64-bit unsigned integer.
+          Component 0 = low 32 bits (id). Component 1 = high 32 bits (depth).
+          Only <code>atomicStoreMin</code> / <code>atomicStoreMax</code>.
+          No return value, no <code>atomicLoad</code>. Storage <code>read_write</code> only — not workgroup.
+        </p>
+        <p class="callout" style="margin-top:0.6rem">
+          <strong>Tie rule:</strong> smaller packed u64 wins, so nearer (smaller) depth wins;
+          if depths are equal, the <strong>smaller point id</strong> wins.
+        </p>
+        <p class="callout" style="margin-top:0.6rem">
+          ChromeStatus lists shipping at milestone 157 (Intent to Ship estimated 156).
+          This lab never uses that number as the availability check.
+        </p>
+      </div>
+    </div>
+
+    <div class="grid" style="margin-top:1rem">
+      <div class="panel">
+        <h2>Winner id (CPU buffer, hashed color)</h2>
+        <canvas id="winnerCanvas" width="384" height="384" aria-label="Winner id visualization"></canvas>
+      </div>
+      <div class="panel">
+        <h2>Overdraw hits per bin</h2>
+        <canvas id="overdrawCanvas" width="384" height="384" aria-label="Overdraw visualization"></canvas>
+      </div>
+    </div>
+
+    <div class="panel" style="margin-top:1rem">
+      <h2>Comparison</h2>
+      <table>
+        <tbody id="compareBody">
+          <tr><th>Status</th><td>Running CPU reference…</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="panel" style="margin-top:1rem">
+      <h2>Fixture pixels (overlap + depth tie)</h2>
+      <table>
+        <thead>
+          <tr><th>Pixel</th><th>Expected depth</th><th>Expected id</th><th>CPU depth</th><th>CPU id</th><th>Result</th></tr>
+        </thead>
+        <tbody id="fixtureBody"></tbody>
+      </table>
+    </div>
+
+    <div class="panel" style="margin-top:1rem">
+      <h2>Log</h2>
+      <pre class="log" id="log">starting…</pre>
+    </div>
+
+    <div class="panel" style="margin-top:1rem">
+      <h2>JSON report (<code>window.__labResult</code>)</h2>
+      <pre class="log" id="jsonOut">{}</pre>
+    </div>
+
+    <p class="lede" style="margin-top:1.25rem">
+      Read <a href="./README.md">README.md</a> for how to open this page and
+      <a href="./CONCLUSION.md">CONCLUSION.md</a> for what this means for the point-cloud products.
+    </p>
+  </div>
+
+  <script type="module" src="./app.mjs"></script>
+</body>
+</html>

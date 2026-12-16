@@ -40,6 +40,7 @@ npm run build:pkg
 | Cesium 3D Tiles Point Cloud | http://127.0.0.1:8080/examples/point-cloud-cesium/index.html |
 | Worker (COOP/COEP) | http://127.0.0.1:8080/examples/worker-demo/index.html |
 | Cesium workflow (COPC streaming) | http://127.0.0.1:8080/examples/cesium-workflow/index.html |
+| **WebGPU atomic64 lab** (disposable; no WASM) | http://127.0.0.1:8080/examples/webgpu-atomic64-lab/index.html |
 
 ```bash
 npm run demo      # builds pkg + assembles _site, then serves on :8080
@@ -79,3 +80,21 @@ Point cloud rendered on a 3D globe via Cesium and 3D Tiles.
 
 > **Removed:** the legacy `cesium-demo/` (pure-JS, no WASM) has been retired.
 > **Moved:** the `webgpu-smoke/` diagnostic page was relocated to `tests/webgpu-smoke/` as a non-public test asset.
+
+## Disposable labs
+
+### WebGPU `atomic-vec2u-min-max` compute splat (`webgpu-atomic64-lab/`)
+
+P2 capability check: pack depth (high 32) + point id (low 32), `atomicStoreMin`
+per bin, compare against a CPU `u64` min. **Not** a product demo and **not** in
+the npm API. No `pkg/` build required.
+
+```bash
+npx http-server . -p 8080 -c-1
+# http://127.0.0.1:8080/examples/webgpu-atomic64-lab/index.html
+```
+
+If the GPU feature is missing the page stays up and runs the CPU reference.
+Delete the directory to retire the experiment. See
+[`webgpu-atomic64-lab/README.md`](./webgpu-atomic64-lab/README.md) and
+[`webgpu-atomic64-lab/CONCLUSION.md`](./webgpu-atomic64-lab/CONCLUSION.md).
