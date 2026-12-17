@@ -1,34 +1,53 @@
 // Node tests for examples/webgpu-pointcloud-3d (no WASM, no GPU).
 // Run: node tests/webgpu_pointcloud_3d_test.mjs
 
+import { readFileSync } from 'node:fs';
+import { gunzipSync } from 'node:zlib';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
 import {
   DEFAULT_MAX_WORKGROUPS_PER_DIM,
   EMPTY_PACKED,
+  EMPTY_U32,
   OrbitCamera,
   cpuSplat3d,
   linearDepthT,
+  packU32_16_16,
   packU64,
   packedDepthToLinearT,
   projectPoint,
   quantizeDepth,
+  quantizeDepth16,
   splatPointIndex,
   transformVec4,
+  unpackU32_16_16,
   unpackU64,
   viewZFromNdcZ,
 } from '../examples/webgpu-pointcloud-3d/math.mjs';
 import {
   DEFAULT_SEED,
+  PRESET_COUNTS,
   generateUrbanTerrainCloud,
   hashCloud,
   terrainHeight,
 } from '../examples/webgpu-pointcloud-3d/generate.mjs';
 import {
+  RESOLVE32_BIND_INDICES,
+  RESOLVE32_WGSL,
   RESOLVE_BIND_INDICES,
   RESOLVE_WGSL,
+  SPLAT32_BIND_INDICES,
+  SPLAT32_WGSL,
   SPLAT_BIND_INDICES,
   SPLAT_WGSL,
   computeDispatch2D,
+  maxPointsForStorageLimit,
 } from '../examples/webgpu-pointcloud-3d/renderer-webgpu.mjs';
+import {
+  HERO_META,
+  parseQpc,
+  upsampleSurface,
+} from '../examples/webgpu-pointcloud-3d/hero.mjs';
 import { WORKGROUP_SIZE } from '../examples/webgpu-atomic64-lab/splat.mjs';
 
 function assert(cond, msg) {
@@ -190,6 +209,24 @@ function assertBindGroupMatchesShader(label, wgsl, bindIndices) {
 
 assertBindGroupMatchesShader('splat', SPLAT_WGSL, SPLAT_BIND_INDICES);
 assertBindGroupMatchesShader('resolve', RESOLVE_WGSL, RESOLVE_BIND_INDICES);
+assertBindGroupMatchesShader('splat32', SPLAT32_WGSL, SPLAT32_BIND_INDICES);
+assertBindGroupMatchesShader('resolve32', RESOLVE32_WGSL, RESOLVE32_BIND_INDICES);
+assert(
+  /atomicMin/.test(SPLAT32_WGSL) && /i & 0xffffu/.test(SPLAT32_WGSL),
+  '32-bit splat must atomicMin a truncated 16-bit id',
+);
+assert(
+  /\(depth16 << 16u\) \| \(i & 0xffffu\)/.test(SPLAT32_WGSL),
+  '32-bit splat packs depth in the high 16 bits and id in the low 16 bits',
+);
+assert(
+  /packed & 0xffffu/.test(RESOLVE32_WGSL) && /packed >> 16u/.test(RESOLVE32_WGSL),
+  '32-bit resolve must decode 16-bit id (low) and 16-bit depth (high)',
+);
+assert(
+  /0xffffffffu/.test(RESOLVE32_WGSL),
+  '32-bit resolve treats 0xffffffff as empty',
+);
 assert(
   !/@binding\(2\).*colors/.test(SPLAT_WGSL) && !/\bcolors\b/.test(SPLAT_WGSL),
   'splat compute shader must not declare unused colors @binding(2)',
@@ -209,6 +246,10 @@ assert(
 );
 
 // --- 2D dispatch stays under maxComputeWorkgroupsPerDimension ---
+assert(
+  PRESET_COUNTS.includes(10_000_000) && PRESET_COUNTS.includes(20_000_000),
+  '10M and 20M are selectable presets',
+);
 assert(
   Math.ceil(5_000_000 / WORKGROUP_SIZE) > DEFAULT_MAX_WORKGROUPS_PER_DIM,
   '5M 1D dispatch is the bug this helper exists to avoid',
@@ -244,12 +285,31 @@ function assertDispatchCovers(pointCount) {
   }
 }
 
-for (const n of [500_000, 1_000_000, 2_000_000, 5_000_000, 20_000_000]) {
+for (const n of [500_000, 1_000_000, 2_000_000, 5_000_000, 10_000_000, 20_000_000]) {
   assertDispatchCovers(n);
 }
 
 const d5m = computeDispatch2D(5_000_000, WORKGROUP_SIZE, DEFAULT_MAX_WORKGROUPS_PER_DIM);
 assert(d5m.wgY >= 2, '5M must use at least two workgroup rows');
+const d10m = computeDispatch2D(10_000_000, WORKGROUP_SIZE, DEFAULT_MAX_WORKGROUPS_PER_DIM);
+const d20m = computeDispatch2D(20_000_000, WORKGROUP_SIZE, DEFAULT_MAX_WORKGROUPS_PER_DIM);
+assert(d10m.wgX <= 65535 && d10m.wgY >= 2, `10M dispatch ${d10m.wgX}x${d10m.wgY}`);
+assert(d20m.wgX <= 65535 && d20m.wgY >= 2, `20M dispatch ${d20m.wgX}x${d20m.wgY}`);
+assert(
+  d20m.wgX * d20m.wgY * d20m.workgroupSize >= 20_000_000,
+  '20M 2D dispatch must cover every point',
+);
+
+const defaultCap = maxPointsForStorageLimit(128 * 1024 * 1024);
+assert(defaultCap === 8_388_608, `128MiB / 16 B = 8,388,608, got ${defaultCap}`);
+assert(
+  maxPointsForStorageLimit(512 * 1024 * 1024) >= 20_000_000,
+  '512MiB storage binding fits 20M vec4f positions',
+);
+assert(
+  maxPointsForStorageLimit(320 * 1024 * 1024) >= 20_000_000,
+  '320MiB is the 20M × 16 B floor',
+);
 
 // --- view-space depth linearization (match three.js −mv.z ramp) ---
 almost(linearDepthT(viewZFromNdcZ(0, 0.5, 5000), 0.5, 5000), 0, 1e-6, 'ndc 0 → t 0');
@@ -301,6 +361,117 @@ assert(
   `near/mid/far distances must span [0,1], got ${distTs.join(', ')}`,
 );
 
+// --- 32-bit (16+16) packing: wrap + nearer-depth wins ---
+assert(quantizeDepth16(0) === 0, 'u16 depth 0');
+assert(quantizeDepth16(1) === 65534, 'u16 depth far is 0xfffe (empty is 0xffff)');
+assert(quantizeDepth16(-1) === 0 && quantizeDepth16(2) === 65534, 'u16 depth clamp');
+const pNear = packU32_16_16(99, quantizeDepth16(0.1));
+const pFar = packU32_16_16(1, quantizeDepth16(0.9));
+assert(pNear < pFar, 'nearer 16-bit depth must pack as a smaller u32');
+assert((pNear >>> 16) < (pFar >>> 16), 'high 16 bits are depth');
+const wrapped = packU32_16_16(70_000, 10);
+const wrapDecoded = unpackU32_16_16(wrapped);
+assert(wrapDecoded.id === (70_000 & 0xffff), `id wrap 70000 → ${wrapDecoded.id}`);
+assert(wrapDecoded.id === 4464, '70000 & 0xffff === 4464');
+assert(wrapDecoded.depth === 10, 'depth lives in the high half');
+const id0 = packU32_16_16(0, 50);
+const id64k = packU32_16_16(65536, 50);
+assert(id0 === id64k, 'id 0 and id 65536 collide under 16-bit truncation');
+assert(unpackU32_16_16(EMPTY_U32).id === 0xffff, 'empty u32 low half');
+assert(packU32_16_16(9, 10) < packU32_16_16(9, 20), 'same id: smaller depth wins');
+assert(packU32_16_16(2, 50) < packU32_16_16(9, 50), 'equal 16-bit depth: smaller truncated id wins');
+
+const orbit = new OrbitCamera();
+orbit.fit({ cx: 0, cy: 0, cz: 0, radius: 10, minX: -10, minY: -10, minZ: -10, maxX: 10, maxY: 10, maxZ: 10 });
+const yaw0 = orbit.yaw;
+orbit.autoOrbit(0.25);
+assert(orbit.yaw !== yaw0, 'auto-orbit must change yaw');
+orbit.autoOrbit(0.25);
+const yaw1 = orbit.yaw;
+orbit.autoOrbit(0.25);
+assert(orbit.yaw !== yaw1, 'auto-orbit is continuous');
+
+// --- Smithsonian CC0 hero QPC loader + surface upsample ---
+assert(/CC0/i.test(HERO_META.license), 'hero license is CC0');
+assert(/Smithsonian/i.test(HERO_META.credit), 'hero credit names Smithsonian');
+assert(/triceratops/i.test(HERO_META.title), 'hero is Triceratops');
+
+function makeTinyQpc() {
+  const vertCount = 3;
+  const triCount = 1;
+  const buf = new ArrayBuffer(64 + vertCount * 10 + triCount * 12);
+  const u8 = new Uint8Array(buf);
+  const dv = new DataView(buf);
+  u8[0] = 81; u8[1] = 80; u8[2] = 67; u8[3] = 49; // QPC1
+  dv.setUint16(4, 1, true);
+  dv.setUint32(8, vertCount, true);
+  dv.setUint32(12, triCount, true);
+  dv.setFloat32(16, 0, true);
+  dv.setFloat32(20, 0, true);
+  dv.setFloat32(24, 0, true);
+  dv.setFloat32(28, 10, true);
+  dv.setFloat32(32, 10, true);
+  dv.setFloat32(36, 10, true);
+  dv.setUint16(40, 10, true);
+  dv.setUint16(42, 12, true);
+  const verts = [
+    [0, 0, 0, 255, 0, 0],
+    [65535, 0, 0, 0, 255, 0],
+    [0, 65535, 0, 0, 0, 255],
+  ];
+  for (let i = 0; i < 3; i++) {
+    const o = 64 + i * 10;
+    dv.setUint16(o, verts[i][0], true);
+    dv.setUint16(o + 2, verts[i][1], true);
+    dv.setUint16(o + 4, verts[i][2], true);
+    u8[o + 6] = verts[i][3];
+    u8[o + 7] = verts[i][4];
+    u8[o + 8] = verts[i][5];
+  }
+  const trisOff = 64 + 30;
+  dv.setUint32(trisOff, 0, true);
+  dv.setUint32(trisOff + 4, 1, true);
+  dv.setUint32(trisOff + 8, 2, true);
+  return u8;
+}
+
+const tiny = parseQpc(makeTinyQpc());
+assert(tiny.vertCount === 3 && tiny.triCount === 1, 'tiny QPC counts');
+almost(tiny.positions[3], 10, 1e-4, 'dequantized x of vert 1');
+const tinyUp = upsampleSurface(tiny, 250, 7);
+assert(tinyUp.count === 250, 'tiny upsample count');
+assert(tinyUp.positions.length === 750 && tinyUp.colors.length === 750, 'tiny upsample buffers');
+assert(tinyUp.license === HERO_META.license, 'upsample copies license');
+for (let i = 0; i < tinyUp.count; i++) {
+  const x = tinyUp.positions[i * 3];
+  const y = tinyUp.positions[i * 3 + 1];
+  const z = tinyUp.positions[i * 3 + 2];
+  assert(x >= -0.01 && y >= -0.01 && z >= -0.01, `sample ${i} below origin`);
+  assert(x + y <= 10.05, `sample ${i} outside triangle xy ${x}+${y}`);
+}
+
+const heroDir = dirname(fileURLToPath(import.meta.url));
+const gzPath = join(heroDir, '../examples/webgpu-pointcloud-3d/assets/triceratops.qpc.gz');
+const gz = readFileSync(gzPath);
+assert(gz.length > 1_000_000 && gz.length < 6_000_000, `hero gz size ${gz.length}`);
+assert(gz[0] === 0x1f && gz[1] === 0x8b, 'hero asset is gzip');
+const mesh = parseQpc(gunzipSync(gz));
+assert(mesh.vertCount > 80_000, `hero verts ${mesh.vertCount}`);
+assert(mesh.triCount > 80_000, `hero tris ${mesh.triCount}`);
+const heroCloud = upsampleSurface(mesh, 8_000, DEFAULT_SEED);
+assert(heroCloud.count === 8_000, 'hero upsample count');
+assert(heroCloud.kind === HERO_META.id, 'hero kind');
+assert(/Smithsonian|Triceratops/i.test(heroCloud.source), 'hero source attribution');
+const spanH = heroCloud.bounds.maxX - heroCloud.bounds.minX;
+assert(spanH > 0.5, `hero must have spatial extent, dx=${spanH}`);
+const heroSame = upsampleSurface(mesh, 8_000, DEFAULT_SEED);
+assert(
+  hashCloud(heroCloud.positions, heroCloud.colors) ===
+    hashCloud(heroSame.positions, heroSame.colors),
+  'hero upsample is deterministic',
+);
+
 console.log('webgpu pointcloud 3d math/generate: PASS');
 console.log(`hash(4000, seed=${DEFAULT_SEED})=${hashCloud(a.positions, a.colors)}`);
 console.log(`bounds dx=${spanX.toFixed(1)} dy=${spanY.toFixed(1)} dz=${spanZ.toFixed(1)} occupiedBins=${splat.occupied}`);
+console.log(`hero verts=${mesh.vertCount} tris=${mesh.triCount} gz=${gz.length} upsample8k ok`);

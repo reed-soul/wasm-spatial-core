@@ -59,11 +59,20 @@ test('3D point-cloud showcase — load, fallback, camera, benchmark JSON', async
   expect(bodyText.length, 'page must not go blank').toBeGreaterThan(200);
   expect(bodyText).toMatch(/atomic-vec2u-min-max/i);
   expect(bodyText).toMatch(/WebGPU/i);
+  expect(bodyText).toMatch(/Smithsonian|Triceratops|CC0/i);
+  expect(bodyText).toMatch(/32-bit \(16\+16\)/);
+  expect(bodyText).toMatch(/10,000,000/);
+  expect(bodyText).toMatch(/20,000,000/);
 
   const report = await page.evaluate(() => window.__pc3dReport);
   expect(report, 'window.__pc3dReport').toBeTruthy();
-  expect(report.pointCount, 'synthetic cloud loaded').toBe(500000);
+  expect(report.pointCount, 'hero cloud loaded at requested count').toBe(500000);
   expect(report.featureName).toBe('atomic-vec2u-min-max');
+  expect(
+    String(report.source || ''),
+    'default hero scene names the Smithsonian scan',
+  ).toMatch(/Triceratops|Smithsonian/i);
+  expect(String(report.license || bodyText), 'CC0 attribution').toMatch(/CC0/i);
   expect(report.frameTimeMs, 'frame stats').toBeTruthy();
   expect(report.wasm, 'wasm status recorded').toBeTruthy();
   expect(report.camera, 'camera pose').toBeTruthy();
@@ -128,6 +137,33 @@ test('3D point-cloud showcase — load, fallback, camera, benchmark JSON', async
   await page.waitForTimeout(200);
   expect(await page.evaluate(() => window.__pc3dReport.viewMode)).toBe('webgl');
 
+  const u32Btn = page.locator('[data-pack="u32"]');
+  expect(await u32Btn.count(), '32-bit (16+16) renderer toggle exists').toBe(1);
+  if (await u32Btn.isEnabled()) {
+    await u32Btn.click();
+    await page.waitForTimeout(200);
+    const packed = await page.evaluate(() => window.__pc3dReport.gpuPacking);
+    expect(packed, '32-bit (16+16) packing toggle').toBe('u32');
+    await page.locator('[data-view="webgl"]').click();
+    await page.waitForTimeout(120);
+  }
+
+  const hudBefore = await page.locator('#liveHud').isVisible();
+  expect(hudBefore, 'in-viewport HUD visible by default').toBe(true);
+  await page.keyboard.press('h');
+  await page.waitForTimeout(80);
+  expect(await page.locator('#liveHud').isVisible()).toBe(false);
+  await page.keyboard.press('h');
+  await page.waitForTimeout(80);
+  expect(await page.locator('#liveHud').isVisible()).toBe(true);
+
+  const countValues = await page.locator('#countSelect option').evaluateAll((opts) =>
+    opts.map((o) => o.value),
+  );
+  expect(countValues).toEqual(
+    expect.arrayContaining(['500000', '10000000', '20000000']),
+  );
+
   const overlayCss = await page.evaluate(() => {
     const el = document.getElementById('gpuOverlay');
     const wasHidden = el.hidden;
@@ -151,6 +187,7 @@ test('3D point-cloud showcase — load, fallback, camera, benchmark JSON', async
   const parsed = JSON.parse(jsonText);
   expect(parsed.pointCount).toBe(500000);
   expect(parsed.renderer).toBeTruthy();
+  expect(parsed.gpuPacking === 'u32' || parsed.gpuPacking === 'atomic64').toBeTruthy();
 
   console.log('=== webgpu-pointcloud-3d report ===');
   console.log(
@@ -170,4 +207,60 @@ test('3D point-cloud showcase — load, fallback, camera, benchmark JSON', async
       2,
     ),
   );
+});
+
+test('32-bit (16+16) WebGPU mode loads the CC0 hero without errors', async ({
+  browser,
+}) => {
+  const context = await browser.newContext({
+    javaScriptEnabled: true,
+    viewport: { width: 1440, height: 900 },
+  });
+  const page = await context.newPage();
+  const pageErrors = [];
+  const consoleErrors = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') consoleErrors.push(msg.text());
+  });
+
+  await page.goto(
+    '/examples/webgpu-pointcloud-3d/index.html?count=500000&renderer=webgpu&pack=u32',
+    { waitUntil: 'domcontentloaded' },
+  );
+  await page.waitForFunction(
+    () => window.__pc3dReady === true || window.__pc3dError != null,
+    {},
+    { timeout: 90_000 },
+  );
+
+  expect(pageErrors, `uncaught page errors:\n${pageErrors.join('\n')}`).toEqual(
+    [],
+  );
+  expect(
+    consoleErrors.filter((t) => !/Download the React DevTools/i.test(t)),
+    `console errors:\n${consoleErrors.join('\n')}`,
+  ).toEqual([]);
+
+  const report = await page.evaluate(() => window.__pc3dReport);
+  expect(report.pointCount).toBe(500000);
+  expect(report.gpuPacking).toBe('u32');
+  expect(report.error, 'no runtime error').toBeFalsy();
+  expect(String(report.source || '')).toMatch(/Triceratops|Smithsonian/i);
+  expect(report.dispatch.wgX).toBeLessThanOrEqual(65535);
+  expect(
+    report.dispatch.wgX * report.dispatch.wgY * report.dispatch.workgroupSize,
+  ).toBeGreaterThanOrEqual(500000);
+  if (report.maxPointCapacity > 0) {
+    expect(
+      report.viewMode,
+      'renderer=webgpu&pack=u32 should keep the GPU pane when a device exists',
+    ).toBe('webgpu');
+    expect(report.renderer).toBe('webgpu-u32-16-16');
+  } else {
+    expect(
+      report.renderer === 'three-webgl' || report.fallback === true,
+      'falls back cleanly when WebGPU device is missing',
+    ).toBeTruthy();
+  }
 });

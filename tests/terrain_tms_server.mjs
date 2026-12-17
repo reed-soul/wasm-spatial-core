@@ -37,6 +37,7 @@ const MIME = {
   '.svg': 'image/svg+xml',
   '.tif': 'image/tiff',
   '.tiff': 'image/tiff',
+  '.gz': 'application/gzip',
 };
 
 function serveStatic(req, res) {

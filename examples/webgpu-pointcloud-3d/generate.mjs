@@ -6,7 +6,7 @@
 import { computeBounds } from './math.mjs';
 
 export const PRESET_COUNTS = Object.freeze([
-  500_000, 1_000_000, 2_000_000, 5_000_000,
+  500_000, 1_000_000, 2_000_000, 5_000_000, 10_000_000, 20_000_000,
 ]);
 export const DEFAULT_SEED = 20261217;
 export const DEFAULT_COUNT = 1_000_000;

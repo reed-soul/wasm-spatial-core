@@ -23,7 +23,7 @@ Rust install required.
 | **Full interactive** `examples/demo/index.html` | GeoJSON parse + GCJ-02 conversion + R-tree spatial index + canvas |
 | **Performance comparison** `bench/browser/index.html` | Million-scale coordinates, WASM vs pure JS |
 | **Worker multi-threading** `examples/worker-demo/` | Requires COOP/COEP (see notes below) |
-| **WebGPU 3D point cloud** `examples/webgpu-pointcloud-3d/` | `atomic-vec2u-min-max` million-point compute splat vs three.js WebGL Points; built-in urban+terrain generator; local LAS/LAZ |
+| **WebGPU 3D point cloud** `examples/webgpu-pointcloud-3d/` | `atomic-vec2u-min-max` million-point compute splat vs three.js WebGL Points; Smithsonian CC0 Triceratops hero (500K–20M); 32-bit (16+16) comparison; local LAS/LAZ |
 | **Three.js point cloud** `examples/point-cloud-demo/` | Drag LAS/PLY (LAZ needs `laz-support` build), orbit controls, octree tiling |
 | **WebGL point cloud** `examples/webgl-pointcloud/` | Shared WebGL viewer module, WASM LAS parsing, terrain point cloud demo |
 | **Cesium 3D Tiles point cloud** `examples/point-cloud-cesium/` | Full 3D Tiles pipeline on the globe |

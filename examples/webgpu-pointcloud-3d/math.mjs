@@ -82,6 +82,24 @@ export function packedDepthToLinearT(packedHi, zNear, zFar) {
   return linearDepthT(viewZFromNdcZ(packedHi / DEPTH_SCALE, zNear, zFar), zNear, zFar);
 }
 
+/** Broken 32-bit packing: 16-bit depth (high) + 16-bit truncated id (low). */
+export const DEPTH_U16_SCALE = 65534;
+export const EMPTY_U32 = 0xffffffff;
+
+export function quantizeDepth16(ndcZ) {
+  const t = ndcZ < 0 ? 0 : ndcZ > 1 ? 1 : ndcZ;
+  const q = Math.round(t * DEPTH_U16_SCALE);
+  return q > 0xfffe ? 0xfffe : q & 0xffff;
+}
+
+export function packU32_16_16(id, depth16) {
+  return (((depth16 & 0xffff) << 16) | (id & 0xffff)) >>> 0;
+}
+
+export function unpackU32_16_16(packed) {
+  return { id: packed & 0xffff, depth: (packed >>> 16) & 0xffff };
+}
+
 export function mat4Identity() {
   return new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
 }
@@ -283,7 +301,13 @@ export class OrbitCamera {
     this.yaw = 0.72;
     this.pitch = 0.42;
     this.far = Math.max(Z_FAR, this.distance * 12);
-    this.near = Math.max(0.2, this.distance / 2000);
+    this.near = Math.max(0.05, this.distance / 2000);
+    this.minDistance = Math.max(bounds.radius * 0.08, 0.05);
+    this.maxDistance = Math.max(bounds.radius * 40, this.distance * 8, 4000);
+    this.fitYaw = this.yaw;
+    this.fitPitch = this.pitch;
+    this.fitDistance = this.distance;
+    this._orbitT = 0;
   }
 
   orbit(dx, dy) {
@@ -327,7 +351,21 @@ export class OrbitCamera {
   }
 
   autoOrbit(dtSec) {
-    this.yaw += dtSec * 0.28;
+    const dt = Math.min(0.05, Math.max(0, dtSec));
+    this._orbitT = (this._orbitT || 0) + dt;
+    const t = this._orbitT;
+    const y0 = this.fitYaw ?? 0.72;
+    const p0 = this.fitPitch ?? 0.42;
+    const d0 = this.fitDistance ?? this.distance;
+    this.yaw = y0 + t * 0.52;
+    this.pitch = Math.min(
+      this.maxPitch,
+      Math.max(this.minPitch, p0 + Math.sin(t * 0.73) * 0.13),
+    );
+    this.distance = Math.min(
+      this.maxDistance,
+      Math.max(this.minDistance, d0 * (1 + 0.09 * Math.sin(t * 0.41))),
+    );
   }
 
   snapshot() {

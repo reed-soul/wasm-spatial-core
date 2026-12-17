@@ -166,8 +166,14 @@ export class ThreePointsRenderer {
       'color',
       new THREE.BufferAttribute(colors, 3, true),
     );
-    geometry.computeBoundingSphere();
+    const center = new THREE.Vector3(bounds.cx, bounds.cy, bounds.cz);
+    geometry.boundingSphere = new THREE.Sphere(center, bounds.radius);
+    geometry.boundingBox = new THREE.Box3(
+      new THREE.Vector3(bounds.minX, bounds.minY, bounds.minZ),
+      new THREE.Vector3(bounds.maxX, bounds.maxY, bounds.maxZ),
+    );
     const points = new THREE.Points(geometry, this.material);
+    points.frustumCulled = false;
     this.scene.add(points);
     this.geometry = geometry;
     this.points = points;

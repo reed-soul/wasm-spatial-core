@@ -229,6 +229,85 @@
       animation: spin 0.8s linear infinite;
     }
     @keyframes spin { to { transform: rotate(360deg); } }
+    .live-hud {
+      position: absolute;
+      top: 42px;
+      right: 12px;
+      z-index: 5;
+      min-width: 248px;
+      max-width: min(340px, calc(100% - 24px));
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: rgba(1, 4, 9, 0.82);
+      border: 1px solid rgba(230, 237, 243, 0.28);
+      color: #f0f6fc;
+      font-variant-numeric: tabular-nums;
+      pointer-events: none;
+      box-shadow: 0 10px 32px rgba(0, 0, 0, 0.45);
+      backdrop-filter: blur(10px);
+    }
+    .live-hud[hidden] { display: none !important; }
+    .live-hud-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 10px;
+      margin-bottom: 6px;
+      font-size: 0.78rem;
+      font-weight: 650;
+    }
+    .live-hud-badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.68rem;
+      letter-spacing: 0.01em;
+      border: 1px solid rgba(255,255,255,0.2);
+      background: rgba(88, 166, 255, 0.22);
+    }
+    .live-hud-badge[data-kind="u32"] {
+      background: rgba(248, 81, 73, 0.28);
+      border-color: rgba(248, 81, 73, 0.55);
+    }
+    .live-hud-badge[data-kind="webgl"] {
+      background: rgba(210, 153, 34, 0.28);
+      border-color: rgba(210, 153, 34, 0.55);
+    }
+    .live-hud-bar { margin-top: 8px; }
+    .live-hud-bar-track {
+      display: flex;
+      height: 10px;
+      border-radius: 999px;
+      overflow: hidden;
+      background: rgba(255,255,255,0.08);
+      outline: 1px solid rgba(255,255,255,0.12);
+    }
+    .live-hud-bar-track .seg { height: 100%; min-width: 0; }
+    .live-hud-bar-track .splat { background: #58a6ff; }
+    .live-hud-bar-track .resolve { background: #3fb950; }
+    .live-hud-bar-legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 12px;
+      margin-top: 6px;
+      font-size: 0.66rem;
+      color: #c9d1d9;
+    }
+    .live-hud-bar-legend em { font-style: normal; color: #fff; font-weight: 700; }
+    .pack-explain {
+      margin-top: 8px;
+      padding: 6px 8px;
+      border-left: 2px solid var(--orange);
+      color: var(--muted);
+      font-size: 0.72rem;
+      line-height: 1.4;
+    }
+    .credit {
+      font-size: 0.7rem;
+      color: var(--muted);
+      line-height: 1.4;
+      margin-top: 8px;
+    }
     .footer-help {
       padding: 6px 12px;
       border-top: 1px solid var(--border);
@@ -267,7 +346,8 @@
       <div class="headline">
         <h1>WebGPU 3D compute splat</h1>
         <p class="lede">
-          Million-point 3D cloud. GPU path packs <strong>depth in the high 32 bits</strong>
+          Smithsonian CC0 Triceratops scan, surface-sampled to 20M points.
+          GPU path packs <strong>depth in the high 32 bits</strong>
           and <strong>point id in the low 32 bits</strong>, then
           <code>atomicStoreMin</code> keeps the closest fragment.
         </p>
@@ -281,14 +361,28 @@
 
       <div class="panel">
         <h2>Point cloud</h2>
-        <label for="countSelect">Built-in urban + terrain</label>
+        <label for="sceneSelect">Scene</label>
+        <select id="sceneSelect">
+          <option value="hero" selected>Smithsonian Triceratops (CC0 scan)</option>
+          <option value="synthetic">Synthetic urban + terrain</option>
+        </select>
+        <label for="countSelect">Point count</label>
         <select id="countSelect">
           <option value="500000">500,000</option>
           <option value="1000000" selected>1,000,000</option>
           <option value="2000000">2,000,000</option>
           <option value="5000000">5,000,000</option>
+          <option value="10000000">10,000,000</option>
+          <option value="20000000">20,000,000</option>
         </select>
-        <button class="primary" id="genBtn" type="button">Generate scene</button>
+        <button class="primary" id="genBtn" type="button">Load scene</button>
+        <p class="credit" id="heroCredit">
+          Hero: <em>Triceratops horridus</em> Marsh, 1889 — Smithsonian NMNH
+          Paleobiology (USNM PAL500000),
+          <a href="https://3d.si.edu/object/3d/triceratops-horridus-marsh-1889:d8c623be-4ebc-11ea-b77f-2e728ce88125" target="_blank" rel="noopener">CC0 / public domain</a>.
+          Compact quantized mesh (~1.5&nbsp;MB); 500K–20M points are deterministic surface samples of that scan.
+        </p>
+        <p class="callout" id="limitNote" hidden></p>
         <div class="drop-zone" id="dropZone">
           Drop a local <code>.las</code> / <code>.laz</code> here<br />or click to browse
           <div class="callout" id="dropHint" style="margin-top:6px">Zero upload — parsed in-browser by wasm-spatial-core.</div>
@@ -302,10 +396,14 @@
       <div class="panel">
         <h2>Renderer</h2>
         <div class="seg">
-          <button type="button" data-view="webgpu" id="btnViewGpu">WebGPU atomic64</button>
+          <button type="button" data-view="webgpu" data-pack="atomic64" id="btnViewGpu">WebGPU atomic64</button>
+          <button type="button" data-view="webgpu" data-pack="u32" id="btnViewU32">WebGPU 32-bit (16+16)</button>
           <button type="button" data-view="webgl">three.js WebGL</button>
           <button type="button" data-view="split">Split</button>
         </div>
+        <p class="pack-explain" id="packExplain">
+          32-bit (16+16) packs 16-bit depth in the high half and a truncated 16-bit id in the low half of one <code>atomic&lt;u32&gt;</code> — ID wrap and z-fighting are why 64-bit <code>atomic-vec2u-min-max</code> is required.
+        </p>
         <p class="callout" style="margin-top:8px">
           Same cloud, same camera, same backing-store size when toggling.
           Split uses two viewports (half width) — FPS is not comparable to full-frame.
@@ -325,7 +423,8 @@
         <div class="seg" style="margin-top:8px">
           <button type="button" id="resetBtn">Reset camera</button>
         </div>
-        <label class="check"><input type="checkbox" id="autoOrbit" /> Auto-orbit (FPS bench)</label>
+        <label class="check"><input type="checkbox" id="autoOrbit" /> Auto-orbit flythrough (Space)</label>
+        <label class="check"><input type="checkbox" id="hudToggle" checked /> In-viewport HUD (H)</label>
       </div>
 
       <div class="panel">
@@ -373,7 +472,7 @@
     <div class="stage-wrap">
       <div id="stage" data-mode="webgl">
         <div class="pane" id="paneGpu">
-          <div class="pane-label">WebGPU atomic64</div>
+          <div class="pane-label" id="gpuPaneLabel">WebGPU atomic64</div>
           <canvas id="gpuCanvas"></canvas>
           <div class="pane-overlay" id="gpuOverlay" hidden>
             <div>
@@ -387,12 +486,34 @@
           <div class="pane-label">three.js WebGL Points</div>
           <canvas id="glCanvas"></canvas>
         </div>
-        <div class="hint" id="hint" hidden>Generate a scene or drop a LAS file.</div>
+        <div class="live-hud" id="liveHud">
+          <div class="live-hud-row">
+            <span class="live-hud-badge" id="liveHudBadge" data-kind="atomic64">WebGPU atomic64</span>
+            <span id="liveHudPts">— pts</span>
+          </div>
+          <div class="live-hud-row">
+            <span id="liveHudFps">— FPS</span>
+            <span id="liveHudFrame">— ms</span>
+          </div>
+          <div class="live-hud-bar">
+            <div class="live-hud-bar-track">
+              <div class="seg splat" id="liveHudSplat"></div>
+              <div class="seg resolve" id="liveHudResolve"></div>
+            </div>
+            <div class="live-hud-bar-legend">
+              <span>compute splat <em id="liveHudSplatMs">—</em></span>
+              <span>resolve <em id="liveHudResolveMs">—</em></span>
+              <span>total <em id="liveHudGpuTotal">—</em></span>
+            </div>
+          </div>
+        </div>
+        <div class="hint" id="hint" hidden>Load a scene or drop a LAS file.</div>
         <div id="busy"><div class="spinner"></div><span id="busyText">Loading…</span></div>
       </div>
       <div class="footer-help">
         Drag orbit · Shift / right-drag pan · scroll zoom · <kbd>R</kbd> reset ·
-        <kbd>Space</kbd> auto-orbit · <kbd>1</kbd> elevation · <kbd>2</kbd> RGB · <kbd>3</kbd> depth
+        <kbd>Space</kbd> auto-orbit · <kbd>H</kbd> HUD ·
+        <kbd>1</kbd> elevation · <kbd>2</kbd> RGB · <kbd>3</kbd> depth
       </div>
     </div>
   </div>

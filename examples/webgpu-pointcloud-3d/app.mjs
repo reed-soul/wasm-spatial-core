@@ -19,8 +19,12 @@ import {
   PRESET_COUNTS,
   generateUrbanTerrainCloud,
 } from './generate.mjs';
+import { HERO_META, loadHeroCloud } from './hero.mjs';
 import { parseLocalPointCloud, tryLoadWasm } from './las.mjs';
-import { WebGpuSplatRenderer } from './renderer-webgpu.mjs';
+import {
+  WebGpuSplatRenderer,
+  maxPointsForStorageLimit,
+} from './renderer-webgpu.mjs';
 import { ThreePointsRenderer } from './renderer-three.mjs';
 
 mountDemoShell({ title: 'WebGPU 3D point cloud' });
@@ -35,6 +39,22 @@ const initialCount = PRESET_COUNTS.includes(requestedCount)
     ? requestedCount
     : DEFAULT_COUNT;
 const skipAutorun = params.get('autorun') === '0';
+const initialScene = params.get('scene') === 'synthetic' ? 'synthetic' : 'hero';
+const initialPack = params.get('pack') === 'u32' ? 'u32' : 'atomic64';
+const initialColor =
+  params.get('color') === 'elevation' ||
+  params.get('color') === 'rgb' ||
+  params.get('color') === 'depth'
+    ? params.get('color')
+    : initialScene === 'hero'
+      ? 'rgb'
+      : 'elevation';
+
+const PACK_LABEL = {
+  atomic64: 'WebGPU atomic64',
+  u32: 'WebGPU 32-bit (16+16)',
+  webgl: 'three.js WebGL',
+};
 
 const state = {
   wasm: null,
@@ -46,14 +66,18 @@ const state = {
   cloud: null,
   camera: new OrbitCamera(),
   viewMode: 'webgpu',
-  colorMode: 'elevation',
+  gpuPacking: initialPack,
+  scene: initialScene,
+  colorMode: initialColor,
   pointSize: 1,
   autoOrbit: params.get('autoorbit') === '1',
+  hudVisible: params.get('hud') !== '0',
   stats: new FrameStats(120),
   host: collectHostInfo(),
   frames: 0,
   raf: 0,
   lastError: null,
+  clampNote: null,
 };
 
 window.__pc3dReady = false;
@@ -89,6 +113,16 @@ function formatMs(ms) {
   return `${Number(ms).toFixed(2)} ms`;
 }
 
+function formatPts(n) {
+  const c = Number(n) || 0;
+  if (c >= 1_000_000) {
+    const m = c / 1_000_000;
+    return `${m >= 10 || Number.isInteger(m) ? m.toFixed(1) : m.toFixed(2)}M pts`;
+  }
+  if (c >= 1_000) return `${Math.round(c / 100) / 10}K pts`.replace(/\.0K/, 'K');
+  return `${c} pts`;
+}
+
 function adapterLabel(info) {
   if (!info) return '—';
   return (
@@ -97,32 +131,116 @@ function adapterLabel(info) {
   );
 }
 
+function gpuReady() {
+  return !!(state.gpu && state.gpu.ok);
+}
+
+function queryParams() {
+  return new URLSearchParams(location.search);
+}
+
 function desiredViewMode() {
-  const q = params.get('renderer');
+  const q = queryParams().get('renderer');
   if (q === 'webgl' || q === 'webgpu' || q === 'split') return q;
-  return state.feature ? 'webgpu' : 'webgl';
+  if (state.feature) return 'webgpu';
+  return 'webgl';
+}
+
+function packingLabel() {
+  if (state.viewMode === 'webgl' || (state.viewMode !== 'split' && !gpuReady())) {
+    return PACK_LABEL.webgl;
+  }
+  if (state.gpuPacking === 'u32') return PACK_LABEL.u32;
+  if (state.feature && state.gpu?.hasAtomic64) return PACK_LABEL.atomic64;
+  if (gpuReady()) return PACK_LABEL.u32;
+  return PACK_LABEL.webgl;
+}
+
+function applyGpuPacking(pack, { syncView = true } = {}) {
+  const next = pack === 'u32' ? 'u32' : 'atomic64';
+  state.gpuPacking = next;
+  if (gpuReady()) state.gpu.setPacking(next);
+  if (syncView && state.viewMode === 'webgl' && gpuReady()) {
+    applyViewMode('webgpu');
+    return;
+  }
+  updateRendererButtons();
+  updateGpuOverlay();
+  updatePaneLabels();
+  publishReport();
+}
+
+function updateRendererButtons() {
+  for (const btn of document.querySelectorAll('[data-view]')) {
+    const view = btn.dataset.view;
+    const pack = btn.dataset.pack;
+    let active = false;
+    if (view === 'split') active = state.viewMode === 'split';
+    else if (view === 'webgl') active = state.viewMode === 'webgl';
+    else if (view === 'webgpu') {
+      const packMatch = pack === 'u32' ? state.gpuPacking === 'u32' : state.gpuPacking !== 'u32';
+      active = (state.viewMode === 'webgpu' || state.viewMode === 'split') && packMatch;
+    }
+    btn.classList.toggle('active', active);
+    if (view === 'webgpu' && pack === 'u32') {
+      btn.disabled = !gpuReady();
+      btn.title = gpuReady() ? '' : 'WebGPU device unavailable';
+    } else if (view === 'webgpu') {
+      btn.disabled = !state.feature;
+      btn.title = state.feature
+        ? ''
+        : `${FEATURE_NAME} unavailable — use 32-bit (16+16) or WebGL`;
+    }
+  }
+}
+
+function updatePaneLabels() {
+  const gpuLabel = $('gpuPaneLabel');
+  if (gpuLabel) gpuLabel.textContent = packingLabel() === PACK_LABEL.webgl
+    ? PACK_LABEL.atomic64
+    : packingLabel();
+}
+
+function updateGpuOverlay() {
+  const overlay = $('gpuOverlay');
+  const gpuPaneOn = state.viewMode !== 'webgl';
+  if (!gpuPaneOn) {
+    overlay.hidden = true;
+    return;
+  }
+  if (!gpuReady()) {
+    overlay.hidden = false;
+    overlay.innerHTML = `<div>
+      <strong>WebGPU unavailable</strong><br />
+      This adapter did not create a GPU device.
+      The 3D scene is rendered with three.js WebGL Points.
+    </div>`;
+    return;
+  }
+  if (state.gpuPacking === 'atomic64' && !state.feature) {
+    overlay.hidden = false;
+    overlay.innerHTML = `<div>
+      <strong>atomic-vec2u-min-max: unavailable</strong><br />
+      This adapter did not expose the feature.
+      Switch to <em>WebGPU 32-bit (16+16)</em> or three.js WebGL Points.
+    </div>`;
+    return;
+  }
+  overlay.hidden = true;
 }
 
 function applyViewMode(mode) {
   let next = mode;
-  if (!state.feature && next === 'webgpu') {
-    next = 'webgl';
-  }
+  if (next === 'webgpu' && !gpuReady()) next = 'webgl';
+  if (next === 'split' && !gpuReady()) next = 'webgl';
   state.viewMode = next;
   const stage = $('stage');
   stage.dataset.mode = next;
   $('paneGpu').hidden = next === 'webgl';
   $('paneGl').hidden = next === 'webgpu';
-  $('gpuOverlay').hidden = !(next !== 'webgl' && !state.feature);
-  for (const btn of document.querySelectorAll('[data-view]')) {
-    btn.classList.toggle('active', btn.dataset.view === next);
-    if (btn.dataset.view === 'webgpu' || btn.dataset.view === 'split') {
-      btn.disabled = false;
-    }
-  }
-  if (!state.feature) {
-    $('btnViewGpu').title = `${FEATURE_NAME} unavailable — WebGL fallback`;
-  }
+  updateGpuOverlay();
+  updateRendererButtons();
+  updatePaneLabels();
   resizePanes();
   publishReport();
 }
@@ -140,7 +258,7 @@ function paneSize(pane) {
 }
 
 function resizePanes() {
-  if (!$('paneGpu').hidden && state.gpu?.ok) {
+  if (!$('paneGpu').hidden && gpuReady()) {
     const s = paneSize($('paneGpu'));
     state.gpu.resize(s.width, s.height);
   }
@@ -152,9 +270,14 @@ function resizePanes() {
 
 function activeRendererName() {
   if (state.viewMode === 'split') {
-    return state.feature ? 'split' : 'split-webgl-fallback';
+    return gpuReady()
+      ? state.gpuPacking === 'u32'
+        ? 'split-u32'
+        : 'split'
+      : 'split-webgl-fallback';
   }
-  if (state.viewMode === 'webgpu' && state.feature && state.gpu?.ok) {
+  if (state.viewMode === 'webgpu' && gpuReady()) {
+    if (state.gpuPacking === 'u32' || !state.feature) return 'webgpu-u32-16-16';
     return 'webgpu-atomic64';
   }
   return 'three-webgl';
@@ -162,7 +285,7 @@ function activeRendererName() {
 
 function sampleCanvas() {
   if (state.viewMode !== 'webgpu' && state.three?.ok) return state.three.sampleNonBlank();
-  if (state.gpu?.ok) return state.gpu.sampleNonBlank();
+  if (gpuReady()) return state.gpu.sampleNonBlank();
   if (state.three?.ok) return state.three.sampleNonBlank();
   return { nonBlank: false, max: 0, colored: 0 };
 }
@@ -189,18 +312,28 @@ function publishReport() {
     fallback: !state.feature,
     reason: state.detect?.reason ?? null,
     renderer: activeRendererName(),
+    rendererLabel: packingLabel(),
     viewMode: state.viewMode,
+    gpuPacking: state.gpuPacking,
+    scene: state.scene,
     colorMode: state.colorMode,
     pointSize: state.pointSize,
     autoOrbit: state.autoOrbit,
+    hudVisible: state.hudVisible,
     pointCount: state.cloud?.count ?? 0,
     source: state.cloud?.source ?? state.cloud?.kind ?? null,
+    license: state.cloud?.license ?? null,
+    sourceUrl: state.cloud?.sourceUrl ?? null,
     seed: state.cloud?.seed ?? null,
     bounds: state.cloud?.bounds ?? null,
     camera: state.camera.snapshot(),
     host: state.host,
     detect: det,
     adapterInfo: det?.adapterInfo ?? null,
+    deviceLimits: state.gpu?.deviceLimits ?? null,
+    maxPointCapacity: state.gpu?.maxPointCapacity ?? null,
+    clampedFrom: state.gpu?.clampedFrom ?? null,
+    clampNote: state.clampNote,
     timestampQuery: {
       supported: !!gpu.supported,
       computeMs: gpu.computeMs ?? null,
@@ -227,9 +360,41 @@ function publishReport() {
     wasm: state.wasmInfo,
     tieRule: TIE_RULE,
     error: state.lastError,
+    hero: HERO_META,
   };
   window.__pc3dReport = report;
   return report;
+}
+
+function updateLiveHud(snap, gpu) {
+  const hud = $('liveHud');
+  if (!hud) return;
+  hud.hidden = !state.hudVisible;
+  $('liveHudBadge').textContent = packingLabel();
+  $('liveHudBadge').dataset.kind =
+    state.viewMode === 'webgl' || !gpuReady()
+      ? 'webgl'
+      : state.gpuPacking === 'u32'
+        ? 'u32'
+        : 'atomic64';
+  $('liveHudPts').textContent = formatPts(state.cloud?.count ?? 0);
+  $('liveHudFps').textContent = snap.fps ? `${snap.fps.toFixed(1)} FPS` : '— FPS';
+  const frameMs = snap.frameTimeMs.last || snap.frameTimeMs.median;
+  $('liveHudFrame').textContent = frameMs ? `${frameMs.toFixed(2)} ms` : '— ms';
+  const compute = gpu?.computeMs;
+  const resolve = gpu?.resolveMs;
+  const total = gpu?.totalMs;
+  const supported = gpu?.supported && total != null;
+  $('liveHudSplatMs').textContent = supported ? formatMs(compute) : 'n/a';
+  $('liveHudResolveMs').textContent = supported ? formatMs(resolve) : 'n/a';
+  $('liveHudGpuTotal').textContent = supported ? formatMs(total) : 'n/a';
+  const scale = 16.667;
+  const splatPct = supported ? Math.min(100, (Math.max(0, compute) / scale) * 100) : 0;
+  const resolvePct = supported
+    ? Math.min(Math.max(0, 100 - splatPct), (Math.max(0, resolve) / scale) * 100)
+    : 0;
+  $('liveHudSplat').style.width = `${splatPct}%`;
+  $('liveHudResolve').style.width = `${resolvePct}%`;
 }
 
 function updateHud() {
@@ -240,11 +405,12 @@ function updateHud() {
     : '—';
   $('hudP95').textContent = snap.frameTimeMs.p95 ? snap.frameTimeMs.p95.toFixed(2) : '—';
   $('hudPoints').textContent = (state.cloud?.count ?? 0).toLocaleString();
-  $('hudRenderer').textContent = activeRendererName();
+  $('hudRenderer').textContent = packingLabel();
   const gpu = state.gpu?.lastGpu;
   $('hudGpuPass').textContent =
     gpu?.supported && gpu.totalMs != null ? formatMs(gpu.totalMs) : 'n/a';
   $('hudAdapter').textContent = adapterLabel(state.detect?.adapterInfo);
+  updateLiveHud(snap, gpu);
   const report = publishReport();
   if (state.frames % 32 === 0) {
     $('jsonOut').textContent = JSON.stringify(report, null, 2);
@@ -259,14 +425,16 @@ function renderFrame(now) {
   }
   state._lastNow = now;
   const mode = state.viewMode;
-  if ((mode === 'webgpu' || mode === 'split') && state.gpu?.ok) {
-    const s = paneSize($('paneGpu'));
-    const aspect = s.width / s.height;
-    state.gpu.render(
-      state.camera.mvp(aspect),
-      state.camera.near,
-      state.camera.far,
-    );
+  if ((mode === 'webgpu' || mode === 'split') && gpuReady()) {
+    const skipAtomic = state.gpuPacking === 'atomic64' && !state.feature;
+    if (!skipAtomic) {
+      const s = paneSize($('paneGpu'));
+      state.gpu.render(
+        state.camera.mvp(s.width / s.height),
+        state.camera.near,
+        state.camera.far,
+      );
+    }
   }
   if ((mode === 'webgl' || mode === 'split') && state.three?.ok) {
     state.three.render(state.camera);
@@ -284,8 +452,15 @@ function renderFrame(now) {
 function applyCloudToRenderers(cloud) {
   state.cloud = cloud;
   state.camera.fit(cloud.bounds);
-  if (state.gpu?.ok) state.gpu.setCloud(cloud.positions, cloud.colors, cloud.bounds);
+  if (gpuReady()) state.gpu.setCloud(cloud.positions, cloud.colors, cloud.bounds);
   if (state.three?.ok) state.three.setCloud(cloud.positions, cloud.colors, cloud.bounds);
+  if (state.gpu?.clampedFrom) {
+    state.clampNote =
+      `Clamped ${state.gpu.clampedFrom.toLocaleString()} → ${state.gpu.pointCount.toLocaleString()} points ` +
+      `(adapter maxStorageBufferBindingSize / 16 B).`;
+    log(state.clampNote);
+    cloud.count = state.gpu.pointCount;
+  }
   $('statSource').textContent = cloud.source || cloud.kind;
   $('statCount').textContent = cloud.count.toLocaleString();
   const b = cloud.bounds;
@@ -307,17 +482,72 @@ function setBusy(text) {
   $('busyText').textContent = text;
 }
 
+function adapterPointCap() {
+  if (gpuReady() && state.gpu.maxPointCapacity > 0) return state.gpu.maxPointCapacity;
+  if (state.detect?.adapterHandle?.limits) {
+    return maxPointsForStorageLimit(
+      state.detect.adapterHandle.limits.maxStorageBufferBindingSize,
+    );
+  }
+  return null;
+}
+
+function resolveCount(wanted) {
+  const cap = adapterPointCap();
+  if (Number.isFinite(cap) && cap > 0 && wanted > cap) {
+    state.clampNote =
+      `This adapter’s maxStorageBufferBindingSize allows ${cap.toLocaleString()} points ` +
+      `(16 bytes/point). ${wanted.toLocaleString()} was clamped.`;
+    log(state.clampNote);
+    const note = $('limitNote');
+    if (note) {
+      note.hidden = false;
+      note.textContent = state.clampNote;
+    }
+    return cap;
+  }
+  state.clampNote = null;
+  const note = $('limitNote');
+  if (note) {
+    note.hidden = true;
+    note.textContent = '';
+  }
+  return wanted;
+}
+
 async function loadSynthetic(count) {
-  setBusy(`Generating ${count.toLocaleString()} points…`);
+  const n = resolveCount(count);
+  setBusy(`Generating ${n.toLocaleString()} synthetic points…`);
   await new Promise((r) => setTimeout(r, 30));
   const t0 = performance.now();
-  const cloud = generateUrbanTerrainCloud(count, DEFAULT_SEED);
-  cloud.source = `synthetic urban+terrain (${count.toLocaleString()})`;
+  const cloud = generateUrbanTerrainCloud(n, DEFAULT_SEED);
+  cloud.source = `synthetic urban+terrain (${n.toLocaleString()})`;
   const ms = performance.now() - t0;
   log(`synthetic ${cloud.count.toLocaleString()} points in ${ms.toFixed(0)} ms · seed=${DEFAULT_SEED}`);
   applyCloudToRenderers(cloud);
   setBusy(null);
   return cloud;
+}
+
+async function loadHero(count) {
+  const n = resolveCount(count);
+  setBusy(`Sampling ${n.toLocaleString()} points on the Smithsonian Triceratops scan…`);
+  await new Promise((r) => setTimeout(r, 30));
+  const t0 = performance.now();
+  const cloud = await loadHeroCloud(n, DEFAULT_SEED);
+  const ms = performance.now() - t0;
+  log(
+    `hero ${cloud.count.toLocaleString()} pts in ${ms.toFixed(0)} ms · ${HERO_META.credit} · ${HERO_META.license}`,
+  );
+  applyCloudToRenderers(cloud);
+  setBusy(null);
+  return cloud;
+}
+
+async function loadCurrentScene(count) {
+  state.scene = $('sceneSelect')?.value === 'synthetic' ? 'synthetic' : 'hero';
+  if (state.scene === 'synthetic') return loadSynthetic(count);
+  return loadHero(count);
 }
 
 async function ensureWasm() {
@@ -338,7 +568,7 @@ async function ensureWasm() {
     $('wasmBadge').textContent = 'WASM: missing pkg/';
     $('wasmBadge').className = 'badge badge-warn';
     $('dropHint').textContent =
-      'LAS/LAZ needs a local pkg/ build (`npm run build:pkg`). Synthetic clouds work without it.';
+      'LAS/LAZ needs a local pkg/ build (`npm run build:pkg`). Built-in clouds work without it.';
   }
   return state.wasm;
 }
@@ -347,7 +577,7 @@ async function loadFile(file) {
   const wasm = await ensureWasm();
   if (!wasm) {
     showFatal(
-      `Cannot parse ${file.name}: WASM pkg is not loaded. ${state.wasmInfo.hint || ''} Synthetic clouds still work.`,
+      `Cannot parse ${file.name}: WASM pkg is not loaded. ${state.wasmInfo.hint || ''} Built-in clouds still work.`,
     );
     setBusy(null);
     return;
@@ -365,6 +595,7 @@ async function loadFile(file) {
       },
     );
     log(`parsed ${file.name}: ${cloud.count.toLocaleString()} points (${cloud.kind})`);
+    state.scene = 'file';
     applyCloudToRenderers(cloud);
   } catch (e) {
     showFatal(e);
@@ -391,6 +622,25 @@ function applyPointSize(size) {
   $('pointSize').value = String(state.pointSize);
 }
 
+function applyHudVisible(on) {
+  state.hudVisible = !!on;
+  $('liveHud').hidden = !state.hudVisible;
+  const box = $('hudToggle');
+  if (box) box.checked = state.hudVisible;
+  publishReport();
+}
+
+function applyAutoOrbit(on) {
+  state.autoOrbit = !!on;
+  $('autoOrbit').checked = state.autoOrbit;
+  if (state.autoOrbit && state.cloud) {
+    state.camera.fitYaw = state.camera.fitYaw ?? state.camera.yaw;
+    state.camera.fitPitch = state.camera.fitPitch ?? state.camera.pitch;
+    state.camera.fitDistance = state.camera.fitDistance ?? state.camera.distance;
+  }
+  publishReport();
+}
+
 async function init() {
   $('countSelect').value = String(
     PRESET_COUNTS.includes(initialCount) ? initialCount : 1_000_000,
@@ -402,6 +652,9 @@ async function init() {
     $('countSelect').appendChild(opt);
     $('countSelect').value = String(initialCount);
   }
+  $('sceneSelect').value = initialScene;
+  $('hudToggle').checked = state.hudVisible;
+  applyHudVisible(state.hudVisible);
 
   setBadge($('featureBadge'), 'muted', `${FEATURE_NAME}: detecting…`);
   setBusy('Starting WebGPU / WebGL…');
@@ -430,19 +683,25 @@ async function init() {
   else if (!det.feature) setBadge($('featureBadge'), 'no', `${FEATURE_NAME}: unavailable`);
   else setBadge($('featureBadge'), 'yes', `${FEATURE_NAME}: supported`);
 
-  if (state.feature && det.adapterHandle) {
+  if (det.adapterHandle) {
     state.gpu = await WebGpuSplatRenderer.tryCreate(
       $('gpuCanvas'),
       det.adapterHandle,
     );
     if (!state.gpu.ok) {
       log(`WebGPU renderer failed: ${state.gpu.reason}`);
-      state.feature = false;
-      setBadge($('featureBadge'), 'warn', `${FEATURE_NAME}: device failed`);
+      setBadge($('featureBadge'), 'warn', 'WebGPU: device failed');
     } else {
-      log('WebGPU compute-splat renderer ready');
+      log(
+        `WebGPU renderer ready · atomic64=${state.gpu.hasAtomic64} · maxPoints=${state.gpu.maxPointCapacity.toLocaleString()} · ` +
+          `maxStorage=${state.gpu.deviceLimits.maxStorageBufferBindingSize}`,
+      );
+      state.feature = state.gpu.hasAtomic64 === true;
       state.gpu.setColorMode(state.colorMode);
       state.gpu.setPointSize(state.pointSize);
+      const wantPack = initialPack === 'u32' || !state.feature ? 'u32' : 'atomic64';
+      state.gpu.setPacking(wantPack);
+      state.gpuPacking = state.gpu.packing;
     }
   }
 
@@ -456,12 +715,13 @@ async function init() {
   }
 
   applyViewMode(desiredViewMode());
+  applyGpuPacking(state.gpuPacking, { syncView: false });
   applyColorMode(state.colorMode);
   $('autoOrbit').checked = state.autoOrbit;
   setBadge(
     $('statusBadge'),
-    state.feature ? 'yes' : 'warn',
-    state.feature ? 'WebGPU splat' : 'WebGL fallback',
+    state.feature ? 'yes' : gpuReady() ? 'warn' : 'warn',
+    state.feature ? 'WebGPU splat' : gpuReady() ? 'WebGPU 32-bit' : 'WebGL fallback',
   );
 
   attachOrbitControls($('stage'), state.camera, () => {});
@@ -470,11 +730,18 @@ async function init() {
 
   if (!skipAutorun) {
     const count = PRESET_COUNTS.includes(initialCount) ? initialCount : DEFAULT_COUNT;
-    await loadSynthetic(params.get('count') ? initialCount : count);
+    await loadCurrentScene(queryParams().get('count') ? initialCount : count);
   } else {
     setBusy(null);
     $('hint').hidden = false;
   }
+
+  applyViewMode(desiredViewMode());
+  applyGpuPacking(
+    queryParams().get('pack') === 'u32' || !state.feature ? 'u32' : state.gpuPacking,
+    { syncView: false },
+  );
+  applyColorMode(state.colorMode);
 
   resizePanes();
   cancelAnimationFrame(state.raf);
@@ -483,21 +750,41 @@ async function init() {
 }
 
 $('countSelect').addEventListener('change', () => {
-  loadSynthetic(parseInt($('countSelect').value, 10)).catch(showFatal);
+  loadCurrentScene(parseInt($('countSelect').value, 10)).catch(showFatal);
+});
+$('sceneSelect').addEventListener('change', () => {
+  loadCurrentScene(parseInt($('countSelect').value, 10)).catch(showFatal);
 });
 $('genBtn').addEventListener('click', () => {
-  loadSynthetic(parseInt($('countSelect').value, 10)).catch(showFatal);
+  loadCurrentScene(parseInt($('countSelect').value, 10)).catch(showFatal);
 });
 $('resetBtn').addEventListener('click', () => {
   if (state.cloud) state.camera.fit(state.cloud.bounds);
   publishReport();
 });
 $('autoOrbit').addEventListener('change', (e) => {
-  state.autoOrbit = e.target.checked;
+  applyAutoOrbit(e.target.checked);
+});
+$('hudToggle').addEventListener('change', (e) => {
+  applyHudVisible(e.target.checked);
 });
 
 for (const btn of document.querySelectorAll('[data-view]')) {
-  btn.addEventListener('click', () => applyViewMode(btn.dataset.view));
+  btn.addEventListener('click', () => {
+    const view = btn.dataset.view;
+    const pack = btn.dataset.pack;
+    if (view === 'webgpu' && pack === 'u32') {
+      applyGpuPacking('u32');
+      applyViewMode(state.viewMode === 'split' ? 'split' : 'webgpu');
+      return;
+    }
+    if (view === 'webgpu') {
+      applyGpuPacking('atomic64', { syncView: false });
+      applyViewMode('webgpu');
+      return;
+    }
+    applyViewMode(view);
+  });
 }
 for (const btn of document.querySelectorAll('[data-color]')) {
   btn.addEventListener('click', () => applyColorMode(btn.dataset.color));
@@ -545,8 +832,9 @@ window.addEventListener('keydown', (e) => {
     if (state.cloud) state.camera.fit(state.cloud.bounds);
   } else if (e.key === ' ') {
     e.preventDefault();
-    state.autoOrbit = !state.autoOrbit;
-    $('autoOrbit').checked = state.autoOrbit;
+    applyAutoOrbit(!state.autoOrbit);
+  } else if (e.key === 'h' || e.key === 'H') {
+    applyHudVisible(!state.hudVisible);
   } else if (e.key === '1') applyColorMode('elevation');
   else if (e.key === '2') applyColorMode('rgb');
   else if (e.key === '3') applyColorMode('depth');

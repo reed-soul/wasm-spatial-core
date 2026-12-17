@@ -67,9 +67,11 @@ Shared helpers for wasm-bindgen **getter-based** point-cloud APIs (`positions`, 
 
 Flagship million-point 3D viewer: WebGPU `atomic-vec2u-min-max` compute splat
 (depth in the high 32 bits, point id in the low 32 bits, `atomicStoreMin`)
-side-by-side with three.js WebGL `Points`. Built-in urban+terrain generator
-(500K–5M) plus local LAS/LAZ via the WASM parser. Falls back to WebGL when
-the GPU feature is missing. See
+side-by-side with three.js WebGL `Points`. Default hero is the Smithsonian
+CC0 *Triceratops horridus* scan (surface-sampled 500K–20M); synthetic
+urban+terrain and local LAS/LAZ remain available. Includes a 32-bit (16+16)
+broken-state comparison, 10M/20M stress presets, and an in-viewport GPU-pass
+HUD. Falls back to WebGL when the GPU feature is missing. See
 [`webgpu-pointcloud-3d/README.md`](./webgpu-pointcloud-3d/README.md).
 
 ### Three.js Point Cloud Viewer (`point-cloud-demo/`)
