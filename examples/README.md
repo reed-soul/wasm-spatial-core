@@ -16,6 +16,7 @@ with the site brand shell (top nav + "← Back to site" link).
 | Demo hub (multi-tab playground) | https://reed-soul.github.io/wasm-spatial-core/examples/index.html |
 | Interactive GeoJSON + CRS + R-tree | https://reed-soul.github.io/wasm-spatial-core/examples/demo/index.html |
 | **Three.js Point Cloud** | https://reed-soul.github.io/wasm-spatial-core/examples/point-cloud-demo/index.html |
+| **WebGPU 3D point cloud** (`atomic-vec2u-min-max`) | https://reed-soul.github.io/wasm-spatial-core/examples/webgpu-pointcloud-3d/index.html |
 | **Cesium 3D Tiles Point Cloud** | https://reed-soul.github.io/wasm-spatial-core/examples/point-cloud-cesium/index.html |
 | WASM vs JS benchmark | https://reed-soul.github.io/wasm-spatial-core/bench/browser/index.html |
 
@@ -36,6 +37,7 @@ npm run build:pkg
 | Demo hub | http://127.0.0.1:8080/examples/index.html |
 | Interactive GIS | http://127.0.0.1:8080/examples/demo/index.html |
 | Three.js Point Cloud | http://127.0.0.1:8080/examples/point-cloud-demo/index.html |
+| **WebGPU 3D point cloud** | http://127.0.0.1:8080/examples/webgpu-pointcloud-3d/index.html |
 | **WebGL Point Cloud** | http://127.0.0.1:8080/examples/webgl-pointcloud/index.html |
 | Cesium 3D Tiles Point Cloud | http://127.0.0.1:8080/examples/point-cloud-cesium/index.html |
 | Worker (COOP/COEP) | http://127.0.0.1:8080/examples/worker-demo/index.html |
@@ -60,6 +62,17 @@ added.
 ### WASM bindings helper (`shared/pc-bindings.mjs`)
 
 Shared helpers for wasm-bindgen **getter-based** point-cloud APIs (`positions`, `colors`, `tileCount`, etc.). Used by Three.js / Cesium demos.
+
+### WebGPU 3D compute splat (`webgpu-pointcloud-3d/`)
+
+Flagship million-point 3D viewer: WebGPU `atomic-vec2u-min-max` compute splat
+(depth in the high 32 bits, point id in the low 32 bits, `atomicStoreMin`)
+side-by-side with three.js WebGL `Points`. Default hero is the Smithsonian
+CC0 *Triceratops horridus* scan (surface-sampled 500K–20M); synthetic
+urban+terrain and local LAS/LAZ remain available. Includes a 32-bit (16+16)
+broken-state comparison, 10M/20M stress presets, and an in-viewport GPU-pass
+HUD. Falls back to WebGL when the GPU feature is missing. See
+[`webgpu-pointcloud-3d/README.md`](./webgpu-pointcloud-3d/README.md).
 
 ### Three.js Point Cloud Viewer (`point-cloud-demo/`)
 
@@ -98,3 +111,5 @@ If the GPU feature is missing the page stays up and runs the CPU reference.
 Delete the directory to retire the experiment. See
 [`webgpu-atomic64-lab/README.md`](./webgpu-atomic64-lab/README.md) and
 [`webgpu-atomic64-lab/CONCLUSION.md`](./webgpu-atomic64-lab/CONCLUSION.md).
+The 3D product showcase that uses the same operator is
+[`webgpu-pointcloud-3d/`](./webgpu-pointcloud-3d/).

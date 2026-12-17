@@ -35,6 +35,14 @@ const THUMBS = {
       <rect width="200" height="130" fill="#0d1117"/>
       ${[20,60,100,140,180].map((x,i)=>`<rect x="${x-12}" y="55" width="24" height="24" rx="4" fill="#161b22" stroke="${['#3fb950','#00d4ff','#a78bfa','#00d4ff','#3fb950'][i]}" stroke-width="1"/><text x="${x}" y="71" font-family="monospace" font-size="7" fill="#8b949e" text-anchor="middle">${['LAS','OCT','TIL','CES','OK'][i]}</text>${i<4?`<path d="M${x+12} 67 L${x+28} 67" stroke="#3a4a5f" stroke-width="1" marker-end=""/ >`:''}`).join('')}
     </svg>`,
+  webgpu3d: () => `
+    <svg viewBox="0 0 200 130" preserveAspectRatio="xMidYMid slice" style="width:100%;height:100%">
+      <rect width="200" height="130" fill="#07090f"/>
+      <polygon points="0,130 20,95 55,108 90,70 130,88 170,48 200,62 200,130" fill="#121820"/>
+      <polygon points="0,130 20,95 55,108 90,70 130,88 170,48 200,62 200,130" fill="none" stroke="#00d4ff" stroke-width="0.7" opacity="0.55"/>
+      ${[[88,78,18],[102,72,28],[118,80,22],[70,86,12],[132,76,16]].map(([x,y,h])=>`<rect x="${x}" y="${y-h}" width="8" height="${h}" fill="#1c2330" stroke="#a78bfa" stroke-width="0.5"/>`).join('')}
+      ${Array.from({length:70},(_,i)=>{const x=12+(i*17)%176,y=18+(i*11)%70;return `<circle cx="${x}" cy="${y}" r="0.9" fill="${i%3?'#00d4ff':'#3fb950'}" opacity="0.55"/>`;}).join('')}
+    </svg>`,
   webgl: () => `
     <svg viewBox="0 0 200 130" preserveAspectRatio="xMidYMid slice" style="width:100%;height:100%">
       <rect width="200" height="130" fill="#0d1117"/>

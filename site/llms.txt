@@ -84,6 +84,7 @@ Key APIs: `TilesetPatch`, `applyTilesetPatch`, `ProcessingContext`, `estimateJob
 - Repo: https://github.com/reed-soul/wasm-spatial-core
 - npm: https://www.npmjs.com/package/wasm-spatial-core
 - Live site: https://reed-soul.github.io/wasm-spatial-core/site/
+- WebGPU 3D point cloud: https://reed-soul.github.io/wasm-spatial-core/examples/webgpu-pointcloud-3d/index.html
 - API docs: https://reed-soul.github.io/wasm-spatial-core/docs/
 - Benchmarks: https://reed-soul.github.io/wasm-spatial-core/benchmarks/
 - License: MIT

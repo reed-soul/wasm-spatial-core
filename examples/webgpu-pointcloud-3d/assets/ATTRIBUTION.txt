@@ -1,0 +1,19 @@
+Triceratops horridus Marsh, 1889
+Smithsonian Institution — National Museum of Natural History, Paleobiology
+USNM PAL500000
+
+Source (mesh + albedo):
+  https://3d.si.edu/object/3d/triceratops-horridus-marsh-1889:d8c623be-4ebc-11ea-b77f-2e728ce88125
+  Low-resolution GLB (150k / 4096), Smithsonian 3D API
+
+License: CC0 1.0 / public domain (Smithsonian Open Access).
+  "This media file is in the public domain (free of copyright restrictions).
+   You can copy, modify, and distribute this work without contacting the
+   Smithsonian." — 3d.si.edu object page, Smithsonian Terms of Use.
+
+The file `triceratops.qpc.gz` is a derived quantized point/mesh (vertices,
+sampled albedo, triangle indices) produced from that CC0 GLB for compact
+demo loading. It does not change the license.
+
+Suggested credit: Smithsonian Institution, NMNH Paleobiology,
+Triceratops horridus Marsh, 1889 (USNM PAL500000), CC0.
