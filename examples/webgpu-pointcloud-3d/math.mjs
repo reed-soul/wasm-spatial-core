@@ -25,6 +25,63 @@ export const Z_NEAR = 0.5;
 export const Z_FAR = 5000;
 export const UP = Object.freeze([0, 0, 1]);
 
+/** WebGPU default for `device.limits.maxComputeWorkgroupsPerDimension`. */
+export const DEFAULT_MAX_WORKGROUPS_PER_DIM = 65535;
+
+/**
+ * 2D compute dispatch that never exceeds `maxWorkgroupsPerDim` on X or Y.
+ * Point index in WGSL: `gid.y * (num_workgroups.x * workgroupSize) + gid.x`
+ * with `@workgroup_size(workgroupSize)` (Y/Z size 1).
+ */
+export function computeDispatch2D(
+  pointCount,
+  workgroupSize = 64,
+  maxWorkgroupsPerDim = DEFAULT_MAX_WORKGROUPS_PER_DIM,
+) {
+  const n = Math.max(0, Math.floor(Number(pointCount)) || 0);
+  const wgSize = Math.max(1, Math.floor(Number(workgroupSize)) || 1);
+  const maxDim = Math.max(1, Math.floor(Number(maxWorkgroupsPerDim)) || 1);
+  if (n === 0) {
+    return { wgX: 1, wgY: 1, workgroupSize: wgSize, stride: wgSize };
+  }
+  const groupsNeeded = Math.ceil(n / wgSize);
+  const wgX = Math.min(groupsNeeded, maxDim);
+  let wgY = Math.ceil(groupsNeeded / wgX);
+  if (wgY > maxDim) wgY = maxDim;
+  return {
+    wgX,
+    wgY,
+    workgroupSize: wgSize,
+    stride: wgX * wgSize,
+  };
+}
+
+export function splatPointIndex(gidX, gidY, numWorkgroupsX, workgroupSize) {
+  return gidY * (numWorkgroupsX * workgroupSize) + gidX;
+}
+
+/**
+ * Recover positive view-space depth (−mv.z) from WebGPU perspectiveZO ndc.z ∈ [0, 1].
+ * `viewZ = (zNear * zFar) / (zFar - ndcZ * (zFar - zNear))`
+ */
+export function viewZFromNdcZ(ndcZ, zNear, zFar) {
+  const z = ndcZ < 0 ? 0 : ndcZ > 1 ? 1 : ndcZ;
+  const denom = zFar - z * (zFar - zNear);
+  return (zNear * zFar) / (Math.abs(denom) < 1e-20 ? 1e-20 : denom);
+}
+
+/** Same linear depth ramp as ThreePointsRenderer: `(viewZ - near) / (far - near)`. */
+export function linearDepthT(viewZ, zNear, zFar) {
+  return Math.min(
+    1,
+    Math.max(0, (viewZ - zNear) / Math.max(zFar - zNear, 1e-5)),
+  );
+}
+
+export function packedDepthToLinearT(packedHi, zNear, zFar) {
+  return linearDepthT(viewZFromNdcZ(packedHi / DEPTH_SCALE, zNear, zFar), zNear, zFar);
+}
+
 export function mat4Identity() {
   return new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
 }

@@ -2,13 +2,19 @@
 // Run: node tests/webgpu_pointcloud_3d_test.mjs
 
 import {
+  DEFAULT_MAX_WORKGROUPS_PER_DIM,
   EMPTY_PACKED,
   OrbitCamera,
   cpuSplat3d,
+  linearDepthT,
   packU64,
+  packedDepthToLinearT,
   projectPoint,
   quantizeDepth,
+  splatPointIndex,
+  transformVec4,
   unpackU64,
+  viewZFromNdcZ,
 } from '../examples/webgpu-pointcloud-3d/math.mjs';
 import {
   DEFAULT_SEED,
@@ -21,7 +27,9 @@ import {
   RESOLVE_WGSL,
   SPLAT_BIND_INDICES,
   SPLAT_WGSL,
+  computeDispatch2D,
 } from '../examples/webgpu-pointcloud-3d/renderer-webgpu.mjs';
+import { WORKGROUP_SIZE } from '../examples/webgpu-atomic64-lab/splat.mjs';
 
 function assert(cond, msg) {
   if (!cond) throw new Error(msg);
@@ -29,6 +37,11 @@ function assert(cond, msg) {
 
 function almost(a, b, eps, msg) {
   assert(Math.abs(a - b) <= eps, `${msg}: ${a} vs ${b}`);
+}
+
+function almostRel(a, b, rel, msg) {
+  const scale = Math.max(Math.abs(a), Math.abs(b), 1);
+  assert(Math.abs(a - b) <= rel * scale, `${msg}: ${a} vs ${b}`);
 }
 
 // --- packing / depth order (same u64 layout as the 2D lab) ---
@@ -184,6 +197,108 @@ assert(
 assert(
   /\bcolors\b/.test(RESOLVE_WGSL) && RESOLVE_BIND_INDICES.includes(2),
   'resolve shader still binds and uses colors at @binding(2)',
+);
+assert(
+  /num_workgroups/.test(SPLAT_WGSL) &&
+    /gid\.y \* \(numWorkgroups\.x \* \d+u\) \+ gid\.x/.test(SPLAT_WGSL),
+  'splat shader must index points with 2D gid.y * (numWorkgroups.x * WG) + gid.x',
+);
+assert(
+  /params\.z_near/.test(RESOLVE_WGSL) && /params\.z_far/.test(RESOLVE_WGSL),
+  'resolve shader must linearize depth with z_near / z_far',
+);
+
+// --- 2D dispatch stays under maxComputeWorkgroupsPerDimension ---
+assert(
+  Math.ceil(5_000_000 / WORKGROUP_SIZE) > DEFAULT_MAX_WORKGROUPS_PER_DIM,
+  '5M 1D dispatch is the bug this helper exists to avoid',
+);
+
+function assertDispatchCovers(pointCount) {
+  const d = computeDispatch2D(
+    pointCount,
+    WORKGROUP_SIZE,
+    DEFAULT_MAX_WORKGROUPS_PER_DIM,
+  );
+  assert(
+    d.wgX <= DEFAULT_MAX_WORKGROUPS_PER_DIM &&
+      d.wgY <= DEFAULT_MAX_WORKGROUPS_PER_DIM,
+    `${pointCount}: wgX=${d.wgX} wgY=${d.wgY} exceed ${DEFAULT_MAX_WORKGROUPS_PER_DIM}`,
+  );
+  assert(d.workgroupSize === WORKGROUP_SIZE, 'workgroup size');
+  assert(
+    d.wgX * d.wgY * d.workgroupSize >= pointCount,
+    `${pointCount}: capacity ${d.wgX}*${d.wgY}*${d.workgroupSize} < n`,
+  );
+  const stride = d.wgX * d.workgroupSize;
+  assert(stride === d.stride, 'stride = wgX * workgroupSize');
+  for (let i = 0; i < pointCount; i++) {
+    const gy = Math.floor(i / stride);
+    const gx = i - gy * stride;
+    const idx = splatPointIndex(gx, gy, d.wgX, d.workgroupSize);
+    if (idx !== i || gy >= d.wgY || gx >= stride) {
+      throw new Error(
+        `${pointCount}: point ${i} -> gid (${gx},${gy}) idx=${idx} wgY=${d.wgY}`,
+      );
+    }
+  }
+}
+
+for (const n of [500_000, 1_000_000, 2_000_000, 5_000_000, 20_000_000]) {
+  assertDispatchCovers(n);
+}
+
+const d5m = computeDispatch2D(5_000_000, WORKGROUP_SIZE, DEFAULT_MAX_WORKGROUPS_PER_DIM);
+assert(d5m.wgY >= 2, '5M must use at least two workgroup rows');
+
+// --- view-space depth linearization (match three.js −mv.z ramp) ---
+almost(linearDepthT(viewZFromNdcZ(0, 0.5, 5000), 0.5, 5000), 0, 1e-6, 'ndc 0 → t 0');
+almost(linearDepthT(viewZFromNdcZ(1, 0.5, 5000), 0.5, 5000), 1, 1e-6, 'ndc 1 → t 1');
+
+const depthCam = new OrbitCamera();
+depthCam.fit(a.bounds);
+const depthMvp = depthCam.mvp(1);
+const depthView = depthCam.viewMatrix();
+const linTs = [];
+const ndcZs = [];
+for (let i = 0; i < a.count; i++) {
+  const x = a.positions[i * 3];
+  const y = a.positions[i * 3 + 1];
+  const z = a.positions[i * 3 + 2];
+  const hit = projectPoint(depthMvp, x, y, z, 320, 240);
+  if (!hit) continue;
+  const [, , vz] = transformVec4(depthView, x, y, z, 1);
+  const threeViewZ = -vz;
+  const fromNdc = viewZFromNdcZ(hit.ndcZ, depthCam.near, depthCam.far);
+  almostRel(fromNdc, threeViewZ, 5e-3, `viewZ vs −mv.z point ${i}`);
+  const t = packedDepthToLinearT(hit.depth, depthCam.near, depthCam.far);
+  const tThree = linearDepthT(threeViewZ, depthCam.near, depthCam.far);
+  almost(t, tThree, 0.01, `linear T vs three.js point ${i}`);
+  linTs.push(t);
+  ndcZs.push(hit.ndcZ);
+}
+assert(linTs.length > 50, `need in-frustum samples, got ${linTs.length}`);
+const linSpan = Math.max(...linTs) - Math.min(...linTs);
+const ndcSpan = Math.max(...ndcZs) - Math.min(...ndcZs);
+assert(Math.max(...ndcZs) > 0.99, `perspective NDC z clusters near 1, max=${Math.max(...ndcZs)}`);
+assert(
+  Math.max(...linTs) < 0.85,
+  `linear T must not collapse at the white end, max=${Math.max(...linTs)}`,
+);
+assert(linSpan > 0.01, `linear depth must vary across the cloud, span=${linSpan}`);
+assert(
+  linSpan > ndcSpan,
+  `linearized span ${linSpan} should exceed clustered NDC span ${ndcSpan}`,
+);
+
+const distances = [10, 200, 800, 2000, 4000];
+const distTs = distances.map((d) => linearDepthT(d, 0.5, 5000));
+for (let i = 1; i < distTs.length; i++) {
+  assert(distTs[i] > distTs[i - 1], `t(${distances[i]}) > t(${distances[i - 1]})`);
+}
+assert(
+  distTs[0] < 0.05 && distTs[distTs.length - 1] > 0.7,
+  `near/mid/far distances must span [0,1], got ${distTs.join(', ')}`,
 );
 
 console.log('webgpu pointcloud 3d math/generate: PASS');

@@ -68,6 +68,12 @@ test('3D point-cloud showcase — load, fallback, camera, benchmark JSON', async
   expect(report.wasm, 'wasm status recorded').toBeTruthy();
   expect(report.camera, 'camera pose').toBeTruthy();
   expect(report.tieRule, 'tie rule').toMatch(/smaller/i);
+  expect(report.dispatch, '2D compute dispatch').toBeTruthy();
+  expect(report.dispatch.wgX).toBeLessThanOrEqual(65535);
+  expect(report.dispatch.wgY).toBeLessThanOrEqual(65535);
+  expect(
+    report.dispatch.wgX * report.dispatch.wgY * report.dispatch.workgroupSize,
+  ).toBeGreaterThanOrEqual(report.pointCount);
 
   const feature = report.feature === true;
   if (!feature) {

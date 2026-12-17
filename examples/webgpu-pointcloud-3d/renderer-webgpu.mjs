@@ -10,9 +10,14 @@ import {
   WGSL_ENABLE,
   WORKGROUP_SIZE,
 } from '../webgpu-atomic64-lab/splat.mjs';
-import { DEPTH_SCALE } from './math.mjs';
+import {
+  DEPTH_SCALE,
+  Z_FAR,
+  Z_NEAR,
+  computeDispatch2D,
+} from './math.mjs';
 
-export { FEATURE_NAME };
+export { FEATURE_NAME, computeDispatch2D };
 
 const UNIFORM_SIZE = 256;
 const BG = [0.051, 0.067, 0.09, 1];
@@ -37,6 +42,8 @@ struct Params {
   elev_max: f32,
   point_size: u32,
   _pad: u32,
+  z_near: f32,
+  z_far: f32,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -44,8 +51,11 @@ struct Params {
 @group(0) @binding(3) var<storage, read_write> closest: array<atomic<vec2u>>;
 
 @compute @workgroup_size(${WORKGROUP_SIZE})
-fn splat(@builtin(global_invocation_id) gid: vec3u) {
-  let i = gid.x;
+fn splat(
+  @builtin(global_invocation_id) gid: vec3u,
+  @builtin(num_workgroups) numWorkgroups: vec3u,
+) {
+  let i = gid.y * (numWorkgroups.x * ${WORKGROUP_SIZE}u) + gid.x;
   if (i >= params.point_count) { return; }
   let p = positions[i];
   let clip = params.mvp * vec4f(p.xyz, 1.0);
@@ -89,6 +99,8 @@ struct Params {
   elev_max: f32,
   point_size: u32,
   _pad: u32,
+  z_near: f32,
+  z_far: f32,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -152,7 +164,14 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     let t = (z - params.elev_min) / max(params.elev_max - params.elev_min, 1e-5);
     return vec4f(colormap(t), 1.0);
   }
-  let t = f32(packed.y) / ${DEPTH_SCALE}.0;
+  let ndc_z = f32(packed.y) / ${DEPTH_SCALE}.0;
+  let view_z = (params.z_near * params.z_far)
+    / max(params.z_far - ndc_z * (params.z_far - params.z_near), 1e-5);
+  let t = clamp(
+    (view_z - params.z_near) / max(params.z_far - params.z_near, 1e-5),
+    0.0,
+    1.0,
+  );
   return vec4f(colormap(t), 1.0);
 }
 `;
@@ -206,9 +225,14 @@ export class WebGpuSplatRenderer {
     this.pointCount = 0;
     this.elevMin = 0;
     this.elevMax = 1;
+    this.zNear = Z_NEAR;
+    this.zFar = Z_FAR;
     this.width = 0;
     this.height = 0;
+    this.maxWorkgroupsPerDim = 65535;
+    this.lastDispatch = { wgX: 0, wgY: 0, workgroupSize: WORKGROUP_SIZE };
     this.lastGpu = { computeMs: null, resolveMs: null, supported: false };
+    this._queryEpoch = 0;
     this.lost = false;
   }
 
@@ -246,8 +270,22 @@ export class WebGpuSplatRenderer {
     return renderer;
   }
 
+  _clearGpuTiming() {
+    this._queryEpoch += 1;
+    this.lastGpu = {
+      computeMs: null,
+      resolveMs: null,
+      totalMs: null,
+      supported: this.hasTimestamp,
+    };
+  }
+
   async _init(device, hasTimestamp) {
     this.device = device;
+    this.maxWorkgroupsPerDim = Math.max(
+      1,
+      device.limits?.maxComputeWorkgroupsPerDimension || 65535,
+    );
     this.context = this.canvas.getContext('webgpu');
     if (!this.context) throw new Error('canvas.getContext("webgpu") returned null');
     this.format = navigator.gpu.getPreferredCanvasFormat();
@@ -342,6 +380,7 @@ export class WebGpuSplatRenderer {
     device.queue.writeBuffer(this.posBuffer, 0, pos4);
     if (col.byteLength) device.queue.writeBuffer(this.colorBuffer, 0, col);
     this._bindDirty = true;
+    this._clearGpuTiming();
   }
 
   resize(width, height) {
@@ -391,6 +430,8 @@ export class WebGpuSplatRenderer {
     this.uniformF32[21] = this.elevMax;
     this.uniformU32[22] = this.pointSize;
     this.uniformU32[23] = 0;
+    this.uniformF32[24] = this.zNear;
+    this.uniformF32[25] = this.zFar;
     this.device.queue.writeBuffer(this.uniformBuffer, 0, this.uniformData);
   }
 
@@ -425,8 +466,10 @@ export class WebGpuSplatRenderer {
     this._bindDirty = false;
   }
 
-  render(mvp) {
+  render(mvp, zNear = this.zNear, zFar = this.zFar) {
     if (!this.ok || this.lost || !this.pointCount || !this.closestBuffer) return;
+    if (Number.isFinite(zNear) && zNear > 0) this.zNear = zNear;
+    if (Number.isFinite(zFar) && zFar > this.zNear) this.zFar = zFar;
     this._writeParams(mvp);
     this._ensureBindGroups();
     if (!this.splatBind) return;
@@ -451,13 +494,19 @@ export class WebGpuSplatRenderer {
         }
       : { splat: undefined, resolve: undefined };
 
+    const dispatch = computeDispatch2D(
+      this.pointCount,
+      WORKGROUP_SIZE,
+      this.maxWorkgroupsPerDim,
+    );
+    this.lastDispatch = dispatch;
     const splatPass = encoder.beginComputePass({
       label: 'pc3d-splat',
       timestampWrites: ts.splat,
     });
     splatPass.setPipeline(this.splatPipeline);
     splatPass.setBindGroup(0, this.splatBind);
-    splatPass.dispatchWorkgroups(Math.ceil(this.pointCount / WORKGROUP_SIZE));
+    splatPass.dispatchWorkgroups(dispatch.wgX, dispatch.wgY);
     splatPass.end();
 
     encoder.copyBufferToBuffer(this.closestBuffer, 0, this.displayBuffer, 0, binBytes);
@@ -492,11 +541,14 @@ export class WebGpuSplatRenderer {
   _readTimestamps(submitted) {
     if (!submitted || !this.queryRead || this._queryPending) return;
     this._queryPending = true;
+    const epoch = this._queryEpoch;
     const buf = this.queryRead;
     buf.mapAsync(GPUMapMode.READ).then(
       () => {
         const ns = new BigInt64Array(buf.getMappedRange().slice(0));
         buf.unmap();
+        this._queryPending = false;
+        if (epoch !== this._queryEpoch) return;
         const computeMs = Number(ns[1] - ns[0]) / 1e6;
         const resolveMs = Number(ns[3] - ns[2]) / 1e6;
         if (Number.isFinite(computeMs) && computeMs >= 0 && computeMs < 1e6) {
@@ -507,7 +559,6 @@ export class WebGpuSplatRenderer {
             supported: true,
           };
         }
-        this._queryPending = false;
       },
       () => {
         this._queryPending = false;

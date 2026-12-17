@@ -2,13 +2,16 @@ import { mountDemoShell } from '../shared/site-shell.mjs';
 import {
   FEATURE_NAME,
   TIE_RULE,
+  WORKGROUP_SIZE,
   collectHostInfo,
   detectAtomic64,
 } from '../webgpu-atomic64-lab/splat.mjs';
 import {
+  DEFAULT_MAX_WORKGROUPS_PER_DIM,
   FrameStats,
   OrbitCamera,
   attachOrbitControls,
+  computeDispatch2D,
 } from './math.mjs';
 import {
   DEFAULT_COUNT,
@@ -207,6 +210,11 @@ function publishReport() {
         ? 'GPU pass time from timestamp-query (1-frame delayed). Distinct from wall-clock frame time.'
         : 'timestamp-query not exposed on this adapter; GPU pass time unavailable.',
     },
+    dispatch: state.gpu?.lastDispatch ?? computeDispatch2D(
+      state.cloud?.count ?? 0,
+      WORKGROUP_SIZE,
+      state.gpu?.maxWorkgroupsPerDim ?? DEFAULT_MAX_WORKGROUPS_PER_DIM,
+    ),
     fps: snap.fps,
     frameTimeMs: snap.frameTimeMs,
     viewport: {
@@ -254,7 +262,11 @@ function renderFrame(now) {
   if ((mode === 'webgpu' || mode === 'split') && state.gpu?.ok) {
     const s = paneSize($('paneGpu'));
     const aspect = s.width / s.height;
-    state.gpu.render(state.camera.mvp(aspect));
+    state.gpu.render(
+      state.camera.mvp(aspect),
+      state.camera.near,
+      state.camera.far,
+    );
   }
   if ((mode === 'webgl' || mode === 'split') && state.three?.ok) {
     state.three.render(state.camera);
