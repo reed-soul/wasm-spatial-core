@@ -17,7 +17,15 @@ export { FEATURE_NAME };
 const UNIFORM_SIZE = 256;
 const BG = [0.051, 0.067, 0.09, 1];
 
-const SPLAT_WGSL = `enable ${WGSL_ENABLE};
+/**
+ * Bind group 0 indices for each pipeline. Must match statically used
+ * `@binding(N)` in the corresponding WGSL — `layout: 'auto'` omits unused
+ * declarations, so extra createBindGroup entries fail validation.
+ */
+export const SPLAT_BIND_INDICES = Object.freeze([0, 1, 3]);
+export const RESOLVE_BIND_INDICES = Object.freeze([0, 1, 2, 3]);
+
+export const SPLAT_WGSL = `enable ${WGSL_ENABLE};
 
 struct Params {
   mvp: mat4x4<f32>,
@@ -33,7 +41,6 @@ struct Params {
 
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var<storage, read> positions: array<vec4f>;
-@group(0) @binding(2) var<storage, read> colors: array<u32>;
 @group(0) @binding(3) var<storage, read_write> closest: array<atomic<vec2u>>;
 
 @compute @workgroup_size(${WORKGROUP_SIZE})
@@ -71,7 +78,7 @@ fn splat(@builtin(global_invocation_id) gid: vec3u) {
 }
 `;
 
-const RESOLVE_WGSL = `
+export const RESOLVE_WGSL = `
 struct Params {
   mvp: mat4x4<f32>,
   width: u32,
@@ -390,23 +397,30 @@ export class WebGpuSplatRenderer {
   _ensureBindGroups() {
     if (!this._bindDirty && this.splatBind && this.resolveBind) return;
     if (!this.posBuffer || !this.closestBuffer) return;
+    const splatBuffers = {
+      0: this.uniformBuffer,
+      1: this.posBuffer,
+      3: this.closestBuffer,
+    };
+    const resolveBuffers = {
+      0: this.uniformBuffer,
+      1: this.posBuffer,
+      2: this.colorBuffer,
+      3: this.displayBuffer,
+    };
     this.splatBind = this.device.createBindGroup({
       layout: this.splatPipeline.getBindGroupLayout(0),
-      entries: [
-        { binding: 0, resource: { buffer: this.uniformBuffer } },
-        { binding: 1, resource: { buffer: this.posBuffer } },
-        { binding: 2, resource: { buffer: this.colorBuffer } },
-        { binding: 3, resource: { buffer: this.closestBuffer } },
-      ],
+      entries: SPLAT_BIND_INDICES.map((binding) => ({
+        binding,
+        resource: { buffer: splatBuffers[binding] },
+      })),
     });
     this.resolveBind = this.device.createBindGroup({
       layout: this.resolvePipeline.getBindGroupLayout(0),
-      entries: [
-        { binding: 0, resource: { buffer: this.uniformBuffer } },
-        { binding: 1, resource: { buffer: this.posBuffer } },
-        { binding: 2, resource: { buffer: this.colorBuffer } },
-        { binding: 3, resource: { buffer: this.displayBuffer } },
-      ],
+      entries: RESOLVE_BIND_INDICES.map((binding) => ({
+        binding,
+        resource: { buffer: resolveBuffers[binding] },
+      })),
     });
     this._bindDirty = false;
   }

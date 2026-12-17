@@ -16,6 +16,12 @@ import {
   hashCloud,
   terrainHeight,
 } from '../examples/webgpu-pointcloud-3d/generate.mjs';
+import {
+  RESOLVE_BIND_INDICES,
+  RESOLVE_WGSL,
+  SPLAT_BIND_INDICES,
+  SPLAT_WGSL,
+} from '../examples/webgpu-pointcloud-3d/renderer-webgpu.mjs';
 
 function assert(cond, msg) {
   if (!cond) throw new Error(msg);
@@ -126,6 +132,59 @@ for (let i = 0; i < a.count; i++) {
 }
 almost(minZ, a.bounds.minZ, 1e-4, 'bounds minZ');
 almost(maxZ, a.bounds.maxZ, 1e-4, 'bounds maxZ');
+
+// --- layout: 'auto' bind groups must match statically used @binding(N) ---
+const BINDING_DECL =
+  /@group\((\d+)\)\s+@binding\((\d+)\)\s+var(?:<[^>]+>)?\s+(\w+)\s*:[^;]*;/g;
+
+function wgslBindingUsage(wgsl) {
+  const declared = [];
+  const used = [];
+  const matches = [...wgsl.matchAll(BINDING_DECL)];
+  for (const match of matches) {
+    const group = Number(match[1]);
+    const binding = Number(match[2]);
+    const name = match[3];
+    declared.push({ group, binding, name });
+    const rest = wgsl.slice(0, match.index) + wgsl.slice(match.index + match[0].length);
+    if (new RegExp(`\\b${name}\\b`).test(rest)) {
+      used.push({ group, binding, name });
+    }
+  }
+  return { declared, used };
+}
+
+function assertBindGroupMatchesShader(label, wgsl, bindIndices) {
+  const { declared, used } = wgslBindingUsage(wgsl);
+  const unused = declared.filter(
+    (d) => !used.some((u) => u.group === d.group && u.binding === d.binding),
+  );
+  assert(
+    unused.length === 0,
+    `${label}: unused @binding declarations (layout:auto omits them): ${unused
+      .map((d) => `${d.name}@${d.binding}`)
+      .join(', ')}`,
+  );
+  const usedIdx = [...new Set(used.filter((u) => u.group === 0).map((u) => u.binding))].sort(
+    (a, b) => a - b,
+  );
+  const supplied = [...bindIndices].sort((a, b) => a - b);
+  assert(
+    usedIdx.length === supplied.length && usedIdx.every((n, i) => n === supplied[i]),
+    `${label}: bind group entries [${supplied.join(',')}] !== used @binding [${usedIdx.join(',')}]`,
+  );
+}
+
+assertBindGroupMatchesShader('splat', SPLAT_WGSL, SPLAT_BIND_INDICES);
+assertBindGroupMatchesShader('resolve', RESOLVE_WGSL, RESOLVE_BIND_INDICES);
+assert(
+  !/@binding\(2\).*colors/.test(SPLAT_WGSL) && !/\bcolors\b/.test(SPLAT_WGSL),
+  'splat compute shader must not declare unused colors @binding(2)',
+);
+assert(
+  /\bcolors\b/.test(RESOLVE_WGSL) && RESOLVE_BIND_INDICES.includes(2),
+  'resolve shader still binds and uses colors at @binding(2)',
+);
 
 console.log('webgpu pointcloud 3d math/generate: PASS');
 console.log(`hash(4000, seed=${DEFAULT_SEED})=${hashCloud(a.positions, a.colors)}`);

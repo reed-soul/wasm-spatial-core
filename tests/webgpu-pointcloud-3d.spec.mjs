@@ -122,6 +122,24 @@ test('3D point-cloud showcase — load, fallback, camera, benchmark JSON', async
   await page.waitForTimeout(200);
   expect(await page.evaluate(() => window.__pc3dReport.viewMode)).toBe('webgl');
 
+  const overlayCss = await page.evaluate(() => {
+    const el = document.getElementById('gpuOverlay');
+    const wasHidden = el.hidden;
+    el.hidden = true;
+    const hiddenDisplay = getComputedStyle(el).display;
+    el.hidden = false;
+    const shownDisplay = getComputedStyle(el).display;
+    el.hidden = wasHidden;
+    return { hiddenDisplay, shownDisplay };
+  });
+  expect(
+    overlayCss.hiddenDisplay,
+    '.pane-overlay[hidden] must be display:none (not overridden by display:flex)',
+  ).toBe('none');
+  expect(overlayCss.shownDisplay, '.pane-overlay visible state stays flex').toBe(
+    'flex',
+  );
+
   const jsonText = await page.locator('#jsonOut').innerText();
   expect(jsonText.length).toBeGreaterThan(40);
   const parsed = JSON.parse(jsonText);

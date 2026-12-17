@@ -205,6 +205,8 @@
       line-height: 1.5;
       z-index: 3;
     }
+    /* display:flex above would otherwise override UA [hidden] { display:none }. */
+    .pane-overlay[hidden] { display: none; }
     .hint, #busy {
       position: absolute;
       inset: 0;
