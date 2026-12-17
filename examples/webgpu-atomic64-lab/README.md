@@ -1,7 +1,9 @@
 # WebGPU `atomic-vec2u-min-max` lab (disposable)
 
 Standalone **compute splat** (proposal §4 option **3b**). Not a triangle
-visibility buffer, not Nanite, not a product viewer.
+visibility buffer, not Nanite, not a product viewer. The 3D million-point
+showcase that uses this operator is
+[`../webgpu-pointcloud-3d/`](../webgpu-pointcloud-3d/).
 
 **Delete this directory** (`examples/webgpu-atomic64-lab/`) and the npm public
 API is unchanged. No `src/`, `npm/`, or `shaders/` production files are touched.

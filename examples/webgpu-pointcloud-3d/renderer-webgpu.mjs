@@ -1,0 +1,558 @@
+/**
+ * WebGPU 3D compute splat: project points with MVP, pack (depth<<32 | id),
+ * atomicStoreMin per pixel, resolve the winner's colour.
+ *
+ * Requires adapter.features.has("atomic-vec2u-min-max"). Never a version check.
+ */
+
+import {
+  FEATURE_NAME,
+  WGSL_ENABLE,
+  WORKGROUP_SIZE,
+} from '../webgpu-atomic64-lab/splat.mjs';
+import { DEPTH_SCALE } from './math.mjs';
+
+export { FEATURE_NAME };
+
+const UNIFORM_SIZE = 256;
+const BG = [0.051, 0.067, 0.09, 1];
+
+const SPLAT_WGSL = `enable ${WGSL_ENABLE};
+
+struct Params {
+  mvp: mat4x4<f32>,
+  width: u32,
+  height: u32,
+  point_count: u32,
+  color_mode: u32,
+  elev_min: f32,
+  elev_max: f32,
+  point_size: u32,
+  _pad: u32,
+}
+
+@group(0) @binding(0) var<uniform> params: Params;
+@group(0) @binding(1) var<storage, read> positions: array<vec4f>;
+@group(0) @binding(2) var<storage, read> colors: array<u32>;
+@group(0) @binding(3) var<storage, read_write> closest: array<atomic<vec2u>>;
+
+@compute @workgroup_size(${WORKGROUP_SIZE})
+fn splat(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x;
+  if (i >= params.point_count) { return; }
+  let p = positions[i];
+  let clip = params.mvp * vec4f(p.xyz, 1.0);
+  if (clip.w <= 0.0) { return; }
+  let ndc = clip.xyz / clip.w;
+  if (ndc.x < -1.0 || ndc.x > 1.0 || ndc.y < -1.0 || ndc.y > 1.0 || ndc.z < 0.0 || ndc.z > 1.0) {
+    return;
+  }
+  let fx = (ndc.x * 0.5 + 0.5) * f32(params.width);
+  let fy = (0.5 - ndc.y * 0.5) * f32(params.height);
+  if (fx < 0.0 || fy < 0.0) { return; }
+  let x = u32(fx);
+  let y = u32(fy);
+  if (x >= params.width || y >= params.height) { return; }
+  let depth = min(0xfffffffeu, u32(clamp(ndc.z, 0.0, 1.0) * ${DEPTH_SCALE}.0));
+  let packed = vec2u(i, depth);
+  let idx = y * params.width + x;
+  atomicStoreMin(&closest[idx], packed);
+  if (params.point_size >= 2u) {
+    if (x + 1u < params.width) {
+      atomicStoreMin(&closest[idx + 1u], packed);
+    }
+    if (y + 1u < params.height) {
+      atomicStoreMin(&closest[idx + params.width], packed);
+    }
+    if (x + 1u < params.width && y + 1u < params.height) {
+      atomicStoreMin(&closest[idx + params.width + 1u], packed);
+    }
+  }
+}
+`;
+
+const RESOLVE_WGSL = `
+struct Params {
+  mvp: mat4x4<f32>,
+  width: u32,
+  height: u32,
+  point_count: u32,
+  color_mode: u32,
+  elev_min: f32,
+  elev_max: f32,
+  point_size: u32,
+  _pad: u32,
+}
+
+@group(0) @binding(0) var<uniform> params: Params;
+@group(0) @binding(1) var<storage, read> positions: array<vec4f>;
+@group(0) @binding(2) var<storage, read> colors: array<u32>;
+@group(0) @binding(3) var<storage, read> closest: array<vec2u>;
+
+fn colormap(t_: f32) -> vec3f {
+  let t = clamp(t_, 0.0, 1.0);
+  if (t < 0.18) {
+    let u = t / 0.18;
+    return vec3f(0.07 + u * 0.08, 0.27 + u * 0.35, 0.47 + u * 0.16);
+  }
+  if (t < 0.42) {
+    let u = (t - 0.18) / 0.24;
+    return vec3f(0.15 + u * 0.27, 0.51 + u * 0.27, 0.22);
+  }
+  if (t < 0.68) {
+    let u = (t - 0.42) / 0.26;
+    return vec3f(0.63 + u * 0.20, 0.59 - u * 0.16, 0.27 - u * 0.08);
+  }
+  if (t < 0.88) {
+    let u = (t - 0.68) / 0.20;
+    return vec3f(0.67 + u * 0.16, 0.61 + u * 0.14, 0.55 + u * 0.16);
+  }
+  let u = (t - 0.88) / 0.12;
+  return vec3f(0.86 + u * 0.12, 0.86 + u * 0.12, 0.88 + u * 0.10);
+}
+
+@vertex
+fn vs(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4f {
+  var p = array<vec2f, 3>(
+    vec2f(-1.0, -1.0),
+    vec2f( 3.0, -1.0),
+    vec2f(-1.0,  3.0),
+  );
+  return vec4f(p[vi], 0.0, 1.0);
+}
+
+@fragment
+fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+  let x = u32(pos.x);
+  let y = u32(pos.y);
+  if (x >= params.width || y >= params.height) {
+    return vec4f(${BG[0]}, ${BG[1]}, ${BG[2]}, 1.0);
+  }
+  let packed = closest[y * params.width + x];
+  if (packed.x == 0xffffffffu && packed.y == 0xffffffffu) {
+    return vec4f(${BG[0]}, ${BG[1]}, ${BG[2]}, 1.0);
+  }
+  let id = packed.x;
+  if (params.color_mode == 0u) {
+    let c = colors[id];
+    let r = f32(c & 0xffu) / 255.0;
+    let g = f32((c >> 8u) & 0xffu) / 255.0;
+    let b = f32((c >> 16u) & 0xffu) / 255.0;
+    return vec4f(r, g, b, 1.0);
+  }
+  if (params.color_mode == 1u) {
+    let z = positions[id].z;
+    let t = (z - params.elev_min) / max(params.elev_max - params.elev_min, 1e-5);
+    return vec4f(colormap(t), 1.0);
+  }
+  let t = f32(packed.y) / ${DEPTH_SCALE}.0;
+  return vec4f(colormap(t), 1.0);
+}
+`;
+
+function assertOk(info, label) {
+  if (!info || typeof info.messages === 'undefined') return;
+  const errors = info.messages.filter((m) => m.type === 'error');
+  if (errors.length) {
+    throw new Error(
+      `${label} WGSL: ${errors.map((e) => e.message).join('; ')}`,
+    );
+  }
+}
+
+function packColors(rgb) {
+  const n = (rgb.length / 3) | 0;
+  const out = new Uint32Array(n);
+  for (let i = 0; i < n; i++) {
+    const o = i * 3;
+    out[i] =
+      (rgb[o] & 255) |
+      ((rgb[o + 1] & 255) << 8) |
+      ((rgb[o + 2] & 255) << 16) |
+      0xff000000;
+  }
+  return out;
+}
+
+function packPositions(xyz) {
+  const n = (xyz.length / 3) | 0;
+  const out = new Float32Array(n * 4);
+  for (let i = 0; i < n; i++) {
+    out[i * 4] = xyz[i * 3];
+    out[i * 4 + 1] = xyz[i * 3 + 1];
+    out[i * 4 + 2] = xyz[i * 3 + 2];
+  }
+  return out;
+}
+
+export class WebGpuSplatRenderer {
+  constructor() {
+    this.ok = false;
+    this.reason = null;
+    this.canvas = null;
+    this.device = null;
+    this.context = null;
+    this.format = null;
+    this.hasTimestamp = false;
+    this.colorMode = 1;
+    this.pointSize = 1;
+    this.pointCount = 0;
+    this.elevMin = 0;
+    this.elevMax = 1;
+    this.width = 0;
+    this.height = 0;
+    this.lastGpu = { computeMs: null, resolveMs: null, supported: false };
+    this.lost = false;
+  }
+
+  static async tryCreate(canvas, adapter, features) {
+    const renderer = new WebGpuSplatRenderer();
+    renderer.canvas = canvas;
+    if (!adapter) {
+      renderer.reason = 'no GPU adapter';
+      return renderer;
+    }
+    const hasFeature = adapter.features.has(FEATURE_NAME);
+    if (!hasFeature) {
+      renderer.reason = `adapter.features.has("${FEATURE_NAME}") is false`;
+      return renderer;
+    }
+    const hasTimestamp = adapter.features.has('timestamp-query');
+    const requiredFeatures = [FEATURE_NAME];
+    if (hasTimestamp) requiredFeatures.push('timestamp-query');
+    try {
+      const device = await adapter.requestDevice({
+        requiredFeatures,
+        label: 'webgpu-pointcloud-3d',
+      });
+      device.lost.then((info) => {
+        renderer.lost = true;
+        renderer.reason = `device lost: ${info.reason} ${info.message}`;
+      });
+      await renderer._init(device, hasTimestamp);
+      renderer.ok = true;
+      renderer.hasTimestamp = hasTimestamp;
+      renderer.lastGpu.supported = hasTimestamp;
+    } catch (e) {
+      renderer.reason = e && e.message ? e.message : String(e);
+    }
+    return renderer;
+  }
+
+  async _init(device, hasTimestamp) {
+    this.device = device;
+    this.context = this.canvas.getContext('webgpu');
+    if (!this.context) throw new Error('canvas.getContext("webgpu") returned null');
+    this.format = navigator.gpu.getPreferredCanvasFormat();
+    this.context.configure({
+      device,
+      format: this.format,
+      alphaMode: 'opaque',
+    });
+
+    const splatMod = device.createShaderModule({
+      label: 'pc3d-splat',
+      code: SPLAT_WGSL,
+    });
+    const resolveMod = device.createShaderModule({
+      label: 'pc3d-resolve',
+      code: RESOLVE_WGSL,
+    });
+    if (typeof splatMod.getCompilationInfo === 'function') {
+      assertOk(await splatMod.getCompilationInfo(), 'splat');
+      assertOk(await resolveMod.getCompilationInfo(), 'resolve');
+    }
+
+    this.splatPipeline = device.createComputePipeline({
+      label: 'pc3d-splat-pipe',
+      layout: 'auto',
+      compute: { module: splatMod, entryPoint: 'splat' },
+    });
+    this.resolvePipeline = device.createRenderPipeline({
+      label: 'pc3d-resolve-pipe',
+      layout: 'auto',
+      vertex: { module: resolveMod, entryPoint: 'vs' },
+      fragment: {
+        module: resolveMod,
+        entryPoint: 'fs',
+        targets: [{ format: this.format }],
+      },
+      primitive: { topology: 'triangle-list' },
+    });
+
+    this.uniformBuffer = device.createBuffer({
+      label: 'pc3d-params',
+      size: UNIFORM_SIZE,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this.uniformData = new ArrayBuffer(UNIFORM_SIZE);
+    this.uniformF32 = new Float32Array(this.uniformData);
+    this.uniformU32 = new Uint32Array(this.uniformData);
+
+    if (hasTimestamp) {
+      this.querySet = device.createQuerySet({ type: 'timestamp', count: 4 });
+      this.queryBuffer = device.createBuffer({
+        size: 32,
+        usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC,
+      });
+      this.queryRead = device.createBuffer({
+        size: 32,
+        usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+      });
+      this._queryPending = false;
+    }
+  }
+
+  setColorMode(mode) {
+    this.colorMode = mode === 'rgb' ? 0 : mode === 'depth' ? 2 : 1;
+  }
+
+  setPointSize(size) {
+    this.pointSize = size >= 2 ? 2 : 1;
+  }
+
+  setCloud(positions, colors, bounds) {
+    const device = this.device;
+    const n = (positions.length / 3) | 0;
+    this.pointCount = n;
+    this.elevMin = bounds.minZ;
+    this.elevMax = bounds.maxZ;
+    const pos4 = packPositions(positions);
+    const col = packColors(colors);
+
+    this.posBuffer?.destroy();
+    this.colorBuffer?.destroy();
+    this.posBuffer = device.createBuffer({
+      label: 'pc3d-pos',
+      size: pos4.byteLength,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+    this.colorBuffer = device.createBuffer({
+      label: 'pc3d-col',
+      size: Math.max(4, col.byteLength),
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+    device.queue.writeBuffer(this.posBuffer, 0, pos4);
+    if (col.byteLength) device.queue.writeBuffer(this.colorBuffer, 0, col);
+    this._bindDirty = true;
+  }
+
+  resize(width, height) {
+    const w = Math.max(1, width | 0);
+    const h = Math.max(1, height | 0);
+    if (w === this.width && h === this.height && this.closestBuffer) return;
+    this.width = w;
+    this.height = h;
+    this.canvas.width = w;
+    this.canvas.height = h;
+    const device = this.device;
+    const binBytes = w * h * 8;
+    for (const buf of [this.closestBuffer, this.displayBuffer, this.emptyBuffer]) {
+      buf?.destroy();
+    }
+    this.closestBuffer = device.createBuffer({
+      label: 'pc3d-closest',
+      size: binBytes,
+      usage:
+        GPUBufferUsage.STORAGE |
+        GPUBufferUsage.COPY_DST |
+        GPUBufferUsage.COPY_SRC,
+    });
+    this.displayBuffer = device.createBuffer({
+      label: 'pc3d-display',
+      size: binBytes,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+    this.emptyBuffer = device.createBuffer({
+      label: 'pc3d-empty',
+      size: binBytes,
+      usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
+    });
+    const empty = new Uint32Array(w * h * 2);
+    empty.fill(0xffffffff);
+    device.queue.writeBuffer(this.emptyBuffer, 0, empty);
+    this._bindDirty = true;
+  }
+
+  _writeParams(mvp) {
+    this.uniformF32.set(mvp, 0);
+    this.uniformU32[16] = this.width;
+    this.uniformU32[17] = this.height;
+    this.uniformU32[18] = this.pointCount;
+    this.uniformU32[19] = this.colorMode;
+    this.uniformF32[20] = this.elevMin;
+    this.uniformF32[21] = this.elevMax;
+    this.uniformU32[22] = this.pointSize;
+    this.uniformU32[23] = 0;
+    this.device.queue.writeBuffer(this.uniformBuffer, 0, this.uniformData);
+  }
+
+  _ensureBindGroups() {
+    if (!this._bindDirty && this.splatBind && this.resolveBind) return;
+    if (!this.posBuffer || !this.closestBuffer) return;
+    this.splatBind = this.device.createBindGroup({
+      layout: this.splatPipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: this.uniformBuffer } },
+        { binding: 1, resource: { buffer: this.posBuffer } },
+        { binding: 2, resource: { buffer: this.colorBuffer } },
+        { binding: 3, resource: { buffer: this.closestBuffer } },
+      ],
+    });
+    this.resolveBind = this.device.createBindGroup({
+      layout: this.resolvePipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: this.uniformBuffer } },
+        { binding: 1, resource: { buffer: this.posBuffer } },
+        { binding: 2, resource: { buffer: this.colorBuffer } },
+        { binding: 3, resource: { buffer: this.displayBuffer } },
+      ],
+    });
+    this._bindDirty = false;
+  }
+
+  render(mvp) {
+    if (!this.ok || this.lost || !this.pointCount || !this.closestBuffer) return;
+    this._writeParams(mvp);
+    this._ensureBindGroups();
+    if (!this.splatBind) return;
+
+    const device = this.device;
+    const encoder = device.createCommandEncoder({ label: 'pc3d-frame' });
+    const binBytes = this.width * this.height * 8;
+    encoder.copyBufferToBuffer(this.emptyBuffer, 0, this.closestBuffer, 0, binBytes);
+
+    const ts = this.querySet && !this._queryPending
+      ? {
+          splat: {
+            querySet: this.querySet,
+            beginningOfPassWriteIndex: 0,
+            endOfPassWriteIndex: 1,
+          },
+          resolve: {
+            querySet: this.querySet,
+            beginningOfPassWriteIndex: 2,
+            endOfPassWriteIndex: 3,
+          },
+        }
+      : { splat: undefined, resolve: undefined };
+
+    const splatPass = encoder.beginComputePass({
+      label: 'pc3d-splat',
+      timestampWrites: ts.splat,
+    });
+    splatPass.setPipeline(this.splatPipeline);
+    splatPass.setBindGroup(0, this.splatBind);
+    splatPass.dispatchWorkgroups(Math.ceil(this.pointCount / WORKGROUP_SIZE));
+    splatPass.end();
+
+    encoder.copyBufferToBuffer(this.closestBuffer, 0, this.displayBuffer, 0, binBytes);
+
+    const view = this.context.getCurrentTexture().createView();
+    const resolvePass = encoder.beginRenderPass({
+      label: 'pc3d-resolve',
+      colorAttachments: [
+        {
+          view,
+          clearValue: { r: BG[0], g: BG[1], b: BG[2], a: 1 },
+          loadOp: 'clear',
+          storeOp: 'store',
+        },
+      ],
+      timestampWrites: ts.resolve,
+    });
+    resolvePass.setPipeline(this.resolvePipeline);
+    resolvePass.setBindGroup(0, this.resolveBind);
+    resolvePass.draw(3);
+    resolvePass.end();
+
+    if (ts.splat && this.queryBuffer) {
+      encoder.resolveQuerySet(this.querySet, 0, 4, this.queryBuffer, 0);
+      encoder.copyBufferToBuffer(this.queryBuffer, 0, this.queryRead, 0, 32);
+    }
+
+    device.queue.submit([encoder.finish()]);
+    this._readTimestamps(!!ts.splat);
+  }
+
+  _readTimestamps(submitted) {
+    if (!submitted || !this.queryRead || this._queryPending) return;
+    this._queryPending = true;
+    const buf = this.queryRead;
+    buf.mapAsync(GPUMapMode.READ).then(
+      () => {
+        const ns = new BigInt64Array(buf.getMappedRange().slice(0));
+        buf.unmap();
+        const computeMs = Number(ns[1] - ns[0]) / 1e6;
+        const resolveMs = Number(ns[3] - ns[2]) / 1e6;
+        if (Number.isFinite(computeMs) && computeMs >= 0 && computeMs < 1e6) {
+          this.lastGpu = {
+            computeMs,
+            resolveMs,
+            totalMs: computeMs + resolveMs,
+            supported: true,
+          };
+        }
+        this._queryPending = false;
+      },
+      () => {
+        this._queryPending = false;
+      },
+    );
+  }
+
+  sampleNonBlank() {
+    const src = this.canvas;
+    const w = Math.min(48, src.width);
+    const h = Math.min(48, src.height);
+    if (!w || !h) return { nonBlank: false, max: 0, colored: 0 };
+    if (!this._sample) this._sample = document.createElement('canvas');
+    this._sample.width = w;
+    this._sample.height = h;
+    const ctx = this._sample.getContext('2d', { willReadFrequently: true });
+    try {
+      ctx.drawImage(src, 0, 0, w, h);
+    } catch {
+      return { nonBlank: false, max: 0, colored: 0, error: 'drawImage failed' };
+    }
+    const data = ctx.getImageData(0, 0, w, h).data;
+    let max = 0;
+    let colored = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      const v = data[i] + data[i + 1] + data[i + 2];
+      if (v > max) max = v;
+      if (v > 90) colored++;
+    }
+    return { nonBlank: colored > 8, max, colored, samples: w * h };
+  }
+
+  destroy() {
+    for (const buf of [
+      this.posBuffer,
+      this.colorBuffer,
+      this.closestBuffer,
+      this.displayBuffer,
+      this.emptyBuffer,
+      this.uniformBuffer,
+      this.queryBuffer,
+      this.queryRead,
+    ]) {
+      try {
+        buf?.destroy();
+      } catch {
+        /* ignore */
+      }
+    }
+    try {
+      this.querySet?.destroy();
+    } catch {
+      /* ignore */
+    }
+    try {
+      this.device?.destroy();
+    } catch {
+      /* ignore */
+    }
+    this.ok = false;
+  }
+}

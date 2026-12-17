@@ -22,6 +22,7 @@
 | **完整交互** `examples/demo/index.html` | GeoJSON 解析 + GCJ-02 转换 + R-tree 空间索引 + 画布 |
 | **性能对比** `bench/browser/index.html` | 百万级坐标 WASM vs 纯 JS |
 | **Worker 多线程** `examples/worker-demo/` | 需 COOP/COEP（见下方说明） |
+| **WebGPU 3D 点云** `examples/webgpu-pointcloud-3d/` | `atomic-vec2u-min-max` 百万点 compute splat，与 three.js WebGL Points 同相机对比；内置城市+地形生成器；本地 LAS/LAZ |
 | **Three.js 点云** `examples/point-cloud-demo/` | 拖拽 LAS/PLY（LAZ 需 laz-support 构建），Orbit 控制，八叉树切片 |
 | **WebGL 点云** `examples/webgl-pointcloud/` | 共享 WebGL 查看器模块，WASM LAS 解析，演示地形点云 |
 | **Cesium 3D Tiles 点云** `examples/point-cloud-cesium/` | 全球 3D Tiles 管线 |

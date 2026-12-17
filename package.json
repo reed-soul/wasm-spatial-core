@@ -11,6 +11,7 @@
     "check": "cargo fmt --all -- --check && cargo clippy --all-targets --all-features -- -D warnings && cargo test",
     "test:webgpu-fallback": "node tests/webgpu_fallback_test.mjs && node tests/heightfield_gpu_fallback_test.mjs",
     "test:webgpu-atomic64-lab": "node tests/webgpu_atomic64_cpu_test.mjs",
+    "test:webgpu-pointcloud-3d": "node tests/webgpu_pointcloud_3d_test.mjs",
     "test:browser": "playwright test",
     "test:browser:gen": "node tests/terrain_tms_generate.mjs"
   },
