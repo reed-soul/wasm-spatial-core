@@ -12,6 +12,7 @@ import {
   OrbitCamera,
   attachOrbitControls,
   computeDispatch2D,
+  gpuTimingForView,
 } from './math.mjs';
 import {
   DEFAULT_COUNT,
@@ -234,6 +235,14 @@ function applyViewMode(mode) {
   if (next === 'webgpu' && !gpuReady()) next = 'webgl';
   if (next === 'split' && !gpuReady()) next = 'webgl';
   state.viewMode = next;
+  if (next === 'webgl' && state.gpu?.lastGpu) {
+    state.gpu.lastGpu = {
+      ...state.gpu.lastGpu,
+      computeMs: null,
+      resolveMs: null,
+      totalMs: null,
+    };
+  }
   const stage = $('stage');
   stage.dataset.mode = next;
   $('paneGpu').hidden = next === 'webgl';
@@ -242,7 +251,7 @@ function applyViewMode(mode) {
   updateRendererButtons();
   updatePaneLabels();
   resizePanes();
-  publishReport();
+  updateHud();
 }
 
 function paneSize(pane) {
@@ -293,7 +302,10 @@ function sampleCanvas() {
 function publishReport() {
   const snap = state.stats.snapshot();
   const canvas = sampleCanvas();
-  const gpu = state.gpu?.lastGpu ?? { computeMs: null, resolveMs: null, supported: false };
+  const gpu = gpuTimingForView(
+    state.viewMode,
+    state.gpu?.lastGpu ?? { computeMs: null, resolveMs: null, supported: false },
+  );
   const det = state.detect
     ? {
         hasNavigatorGpu: state.detect.hasNavigatorGpu,
@@ -336,12 +348,12 @@ function publishReport() {
     clampNote: state.clampNote,
     timestampQuery: {
       supported: !!gpu.supported,
+      visible: gpu.visible === true,
       computeMs: gpu.computeMs ?? null,
       resolveMs: gpu.resolveMs ?? null,
       totalMs: gpu.totalMs ?? null,
-      note: gpu.supported
-        ? 'GPU pass time from timestamp-query (1-frame delayed). Distinct from wall-clock frame time.'
-        : 'timestamp-query not exposed on this adapter; GPU pass time unavailable.',
+      label: gpu.label,
+      note: gpu.note,
     },
     dispatch: state.gpu?.lastDispatch ?? computeDispatch2D(
       state.cloud?.count ?? 0,
@@ -381,16 +393,29 @@ function updateLiveHud(snap, gpu) {
   $('liveHudFps').textContent = snap.fps ? `${snap.fps.toFixed(1)} FPS` : '— FPS';
   const frameMs = snap.frameTimeMs.last || snap.frameTimeMs.median;
   $('liveHudFrame').textContent = frameMs ? `${frameMs.toFixed(2)} ms` : '— ms';
-  const compute = gpu?.computeMs;
-  const resolve = gpu?.resolveMs;
-  const total = gpu?.totalMs;
-  const supported = gpu?.supported && total != null;
-  $('liveHudSplatMs').textContent = supported ? formatMs(compute) : 'n/a';
-  $('liveHudResolveMs').textContent = supported ? formatMs(resolve) : 'n/a';
-  $('liveHudGpuTotal').textContent = supported ? formatMs(total) : 'n/a';
+  const pass = gpuTimingForView(state.viewMode, gpu);
+  const webglPass = $('liveHudWebglPass');
+  const bar = $('liveHudPass');
+  if (webglPass) webglPass.hidden = state.viewMode !== 'webgl';
+  if (bar) bar.hidden = state.viewMode === 'webgl';
+  if (state.viewMode === 'webgl') {
+    $('liveHudSplatMs').textContent = 'n/a';
+    $('liveHudResolveMs').textContent = 'n/a';
+    $('liveHudGpuTotal').textContent = 'n/a (WebGL)';
+    $('liveHudSplat').style.width = '0%';
+    $('liveHudResolve').style.width = '0%';
+    return;
+  }
+  const compute = pass.computeMs;
+  const resolve = pass.resolveMs;
+  const total = pass.totalMs;
+  const live = pass.visible;
+  $('liveHudSplatMs').textContent = live ? formatMs(compute) : 'n/a';
+  $('liveHudResolveMs').textContent = live ? formatMs(resolve) : 'n/a';
+  $('liveHudGpuTotal').textContent = live ? formatMs(total) : 'n/a';
   const scale = 16.667;
-  const splatPct = supported ? Math.min(100, (Math.max(0, compute) / scale) * 100) : 0;
-  const resolvePct = supported
+  const splatPct = live ? Math.min(100, (Math.max(0, compute) / scale) * 100) : 0;
+  const resolvePct = live
     ? Math.min(Math.max(0, 100 - splatPct), (Math.max(0, resolve) / scale) * 100)
     : 0;
   $('liveHudSplat').style.width = `${splatPct}%`;
@@ -407,8 +432,8 @@ function updateHud() {
   $('hudPoints').textContent = (state.cloud?.count ?? 0).toLocaleString();
   $('hudRenderer').textContent = packingLabel();
   const gpu = state.gpu?.lastGpu;
-  $('hudGpuPass').textContent =
-    gpu?.supported && gpu.totalMs != null ? formatMs(gpu.totalMs) : 'n/a';
+  const pass = gpuTimingForView(state.viewMode, gpu);
+  $('hudGpuPass').textContent = pass.label;
   $('hudAdapter').textContent = adapterLabel(state.detect?.adapterInfo);
   updateLiveHud(snap, gpu);
   const report = publishReport();
@@ -449,9 +474,15 @@ function renderFrame(now) {
   }
 }
 
+function paneAspect() {
+  const pane = !$('paneGl').hidden ? $('paneGl') : $('paneGpu');
+  const s = paneSize(pane);
+  return s.cssWidth > 0 && s.cssHeight > 0 ? s.cssWidth / s.cssHeight : 960 / 708;
+}
+
 function applyCloudToRenderers(cloud) {
   state.cloud = cloud;
-  state.camera.fit(cloud.bounds);
+  state.camera.fit(cloud.bounds, paneAspect());
   if (gpuReady()) state.gpu.setCloud(cloud.positions, cloud.colors, cloud.bounds);
   if (state.three?.ok) state.three.setCloud(cloud.positions, cloud.colors, cloud.bounds);
   if (state.gpu?.clampedFrom) {
@@ -744,6 +775,7 @@ async function init() {
   applyColorMode(state.colorMode);
 
   resizePanes();
+  if (state.cloud) state.camera.fit(state.cloud.bounds, paneAspect());
   cancelAnimationFrame(state.raf);
   state.raf = requestAnimationFrame(renderFrame);
   setBusy(null);
@@ -759,7 +791,7 @@ $('genBtn').addEventListener('click', () => {
   loadCurrentScene(parseInt($('countSelect').value, 10)).catch(showFatal);
 });
 $('resetBtn').addEventListener('click', () => {
-  if (state.cloud) state.camera.fit(state.cloud.bounds);
+  if (state.cloud) state.camera.fit(state.cloud.bounds, paneAspect());
   publishReport();
 });
 $('autoOrbit').addEventListener('change', (e) => {
@@ -829,7 +861,7 @@ $('copyBtn').addEventListener('click', async () => {
 window.addEventListener('keydown', (e) => {
   if (e.target && ['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName)) return;
   if (e.key === 'r' || e.key === 'R') {
-    if (state.cloud) state.camera.fit(state.cloud.bounds);
+    if (state.cloud) state.camera.fit(state.cloud.bounds, paneAspect());
   } else if (e.key === ' ') {
     e.preventDefault();
     applyAutoOrbit(!state.autoOrbit);

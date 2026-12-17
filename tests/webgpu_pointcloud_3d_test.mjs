@@ -9,8 +9,15 @@ import {
   DEFAULT_MAX_WORKGROUPS_PER_DIM,
   EMPTY_PACKED,
   EMPTY_U32,
+  HERO_FILL,
+  HERO_PITCH,
+  HERO_YAW,
   OrbitCamera,
+  WIDE_YAW,
+  aabbNdcSpan,
   cpuSplat3d,
+  gpuTimingForView,
+  isCompactBounds,
   linearDepthT,
   packU32_16_16,
   packU64,
@@ -381,8 +388,26 @@ assert(unpackU32_16_16(EMPTY_U32).id === 0xffff, 'empty u32 low half');
 assert(packU32_16_16(9, 10) < packU32_16_16(9, 20), 'same id: smaller depth wins');
 assert(packU32_16_16(2, 50) < packU32_16_16(9, 50), 'equal 16-bit depth: smaller truncated id wins');
 
+const staleGpu = {
+  supported: true,
+  computeMs: 10.19,
+  resolveMs: 0.4,
+  totalMs: 10.59,
+};
+const webglPass = gpuTimingForView('webgl', staleGpu);
+assert(webglPass.visible === false, 'WebGL HUD must hide the GPU pass bar');
+assert(webglPass.computeMs == null && webglPass.resolveMs == null && webglPass.totalMs == null, 'WebGL HUD must not leak stale timestamp-query ms');
+assert(webglPass.label === 'n/a (WebGL)', `WebGL GPU pass label, got ${webglPass.label}`);
+const gpuPass = gpuTimingForView('webgpu', staleGpu);
+assert(gpuPass.visible === true && gpuPass.totalMs === 10.59, 'WebGPU HUD restores live timestamp-query totals');
+assert(gpuTimingForView('split', staleGpu).visible === true, 'split view still shows GPU pass timings');
+assert(gpuTimingForView('webgpu', { supported: true }).visible === false, 'no bar until a finite totalMs exists');
+
 const orbit = new OrbitCamera();
 orbit.fit({ cx: 0, cy: 0, cz: 0, radius: 10, minX: -10, minY: -10, minZ: -10, maxX: 10, maxY: 10, maxZ: 10 });
+almost(orbit.yaw, HERO_YAW, 1e-6, 'compact fit uses the 3/4 hero yaw');
+almost(orbit.pitch, HERO_PITCH, 1e-6, 'compact fit uses the 3/4 hero pitch');
+assert(Number.isFinite(orbit.distance) && orbit.distance > 0, 'compact fit sets a finite distance');
 const yaw0 = orbit.yaw;
 orbit.autoOrbit(0.25);
 assert(orbit.yaw !== yaw0, 'auto-orbit must change yaw');
@@ -390,6 +415,8 @@ orbit.autoOrbit(0.25);
 const yaw1 = orbit.yaw;
 orbit.autoOrbit(0.25);
 assert(orbit.yaw !== yaw1, 'auto-orbit is continuous');
+orbit.fit({ cx: 0, cy: 0, cz: 0, radius: 10, minX: -10, minY: -10, minZ: -10, maxX: 10, maxY: 10, maxZ: 10 });
+almost(orbit.yaw, yaw0, 1e-6, 'fit/reset restores the compact hero yaw');
 
 // --- Smithsonian CC0 hero QPC loader + surface upsample ---
 assert(/CC0/i.test(HERO_META.license), 'hero license is CC0');
@@ -470,6 +497,33 @@ assert(
     hashCloud(heroSame.positions, heroSame.colors),
   'hero upsample is deterministic',
 );
+
+assert(isCompactBounds(mesh.bounds), 'Smithsonian scan is a compact cloud');
+assert(!isCompactBounds(a.bounds), 'synthetic urban+terrain stays city-scale');
+const heroCam = new OrbitCamera();
+heroCam.fit(mesh.bounds, 960 / 708);
+almost(heroCam.yaw, HERO_YAW, 1e-6, 'hero default yaw');
+almost(heroCam.pitch, HERO_PITCH, 1e-6, 'hero default pitch');
+assert(
+  heroCam.distance > 4 && heroCam.distance < 8,
+  `hero distance should be ~3× closer than the old 20-unit floor, got ${heroCam.distance}`,
+);
+const heroSpan = aabbNdcSpan(mesh.bounds, heroCam.mvp(960 / 708));
+const aabbFill = Math.max(heroSpan.fillW, heroSpan.fillH);
+almost(aabbFill, HERO_FILL, 0.04, 'hero AABB fill targets HERO_FILL');
+assert(heroSpan.fillW > 0.7 && heroSpan.fillH > 0.5, `hero AABB fill W/H ${heroSpan.fillW} ${heroSpan.fillH}`);
+heroCam.autoOrbit(0.5);
+const orbitSpan = aabbNdcSpan(mesh.bounds, heroCam.mvp(960 / 708));
+assert(
+  Math.max(orbitSpan.fillW, orbitSpan.fillH) < 1.15,
+  `auto-orbit must not blow past the frustum, fill=${Math.max(orbitSpan.fillW, orbitSpan.fillH)}`,
+);
+
+const urbanCam = new OrbitCamera();
+urbanCam.fit(a.bounds, 960 / 708);
+almost(urbanCam.yaw, WIDE_YAW, 1e-6, 'urban framing keeps the wide yaw');
+almostRel(urbanCam.distance, a.bounds.radius * 2.15, 0.02, 'urban distance stays radius×2.15');
+assert(urbanCam.distance >= 20, 'urban still uses the city-scale floor');
 
 console.log('webgpu pointcloud 3d math/generate: PASS');
 console.log(`hash(4000, seed=${DEFAULT_SEED})=${hashCloud(a.positions, a.colors)}`);

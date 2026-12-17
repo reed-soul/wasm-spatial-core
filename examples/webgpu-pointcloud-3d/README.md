@@ -75,7 +75,13 @@ flowchart LR
    adapter cannot bind 16 bytes × N points, the count is clamped and the HUD
    explains why.
 8. In-viewport HUD (toggle `H`): renderer badge, point count, live FPS / frame
-   ms, stacked `timestamp-query` bar for compute splat + resolve.
+   ms, stacked `timestamp-query` bar for compute splat + resolve. While
+   three.js WebGL is the active renderer the pass bar is hidden and the HUD
+   shows `GPU pass: n/a (WebGL)` so previous WebGPU timings cannot linger.
+9. Default camera: compact scans (Smithsonian hero / small LAS) fit a 3/4
+   pose so the subject fills ~55–65% of a 960×708 viewport; city-scale
+   synthetic clouds keep the wider `radius × 2.15` framing. `R` restores
+   that fit.
 
 ## Attribution
 

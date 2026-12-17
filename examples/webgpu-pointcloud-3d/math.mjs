@@ -264,6 +264,90 @@ export function orbitEye(target, yaw, pitch, distance) {
   ];
 }
 
+/** Compact scans (hero / small LAS) vs city-scale synthetic clouds. */
+export const COMPACT_RADIUS = 25;
+
+/** 3/4 hero pose (~45° yaw, ~24° elevation). AABB fill maps to ~60% silhouette. */
+export const HERO_YAW = 0.78;
+export const HERO_PITCH = 0.42;
+export const HERO_FILL = 0.92;
+/** Look-at bias as a fraction of AABB height (Z-up) so the HUD stays clear. */
+export const HERO_Z_BIAS = 0.08;
+export const WIDE_YAW = 0.72;
+export const WIDE_PITCH = 0.42;
+export const DEFAULT_FIT_ASPECT = 960 / 708;
+
+export function isCompactBounds(bounds) {
+  return (bounds?.radius || 0) < COMPACT_RADIUS;
+}
+
+/**
+ * NDC width/height of an AABB under an MVP (no xy clip, so size is valid
+ * even when the box is larger than the frustum). fillW/fillH are fractions
+ * of the viewport (NDC span 2 = 100%).
+ */
+export function aabbNdcSpan(bounds, mvp) {
+  const xs = [bounds.minX, bounds.maxX];
+  const ys = [bounds.minY, bounds.maxY];
+  const zs = [bounds.minZ, bounds.maxZ];
+  let minNdcX = Infinity;
+  let maxNdcX = -Infinity;
+  let minNdcY = Infinity;
+  let maxNdcY = -Infinity;
+  let hits = 0;
+  for (const x of xs) {
+    for (const y of ys) {
+      for (const z of zs) {
+        const [cx, cy, , cw] = transformVec4(mvp, x, y, z, 1);
+        if (!(cw > 1e-8)) continue;
+        const ndcX = cx / cw;
+        const ndcY = cy / cw;
+        if (ndcX < minNdcX) minNdcX = ndcX;
+        if (ndcX > maxNdcX) maxNdcX = ndcX;
+        if (ndcY < minNdcY) minNdcY = ndcY;
+        if (ndcY > maxNdcY) maxNdcY = ndcY;
+        hits++;
+      }
+    }
+  }
+  if (!hits) return { ndcW: 0, ndcH: 0, fillW: 0, fillH: 0, hits: 0 };
+  const ndcW = maxNdcX - minNdcX;
+  const ndcH = maxNdcY - minNdcY;
+  return { ndcW, ndcH, fillW: ndcW / 2, fillH: ndcH / 2, hits };
+}
+
+/**
+ * HUD / telemetry GPU pass display. WebGL view must not show stale
+ * timestamp-query numbers from the last WebGPU frame.
+ */
+export function gpuTimingForView(viewMode, lastGpu) {
+  if (viewMode === 'webgl') {
+    return {
+      visible: false,
+      computeMs: null,
+      resolveMs: null,
+      totalMs: null,
+      supported: false,
+      label: 'n/a (WebGL)',
+      note: 'WebGPU pass timings are hidden while three.js WebGL is the active renderer.',
+    };
+  }
+  const supported = !!lastGpu?.supported;
+  const totalMs = lastGpu?.totalMs;
+  const live = supported && totalMs != null && Number.isFinite(totalMs);
+  return {
+    visible: live,
+    computeMs: live ? lastGpu.computeMs : null,
+    resolveMs: live ? lastGpu.resolveMs : null,
+    totalMs: live ? totalMs : null,
+    supported,
+    label: live ? `${Number(totalMs).toFixed(2)} ms` : 'n/a',
+    note: supported
+      ? 'GPU pass time from timestamp-query (1-frame delayed). Distinct from wall-clock frame time.'
+      : 'timestamp-query not exposed on this adapter; GPU pass time unavailable.',
+  };
+}
+
 export class OrbitCamera {
   constructor() {
     this.target = [0, 0, 12];
@@ -295,15 +379,42 @@ export class OrbitCamera {
     return mat4Multiply(this.projMatrix(aspect), this.viewMatrix());
   }
 
-  fit(bounds) {
-    this.target = [bounds.cx, bounds.cy, bounds.cz];
-    this.distance = Math.max(bounds.radius * 2.15, 20);
-    this.yaw = 0.72;
-    this.pitch = 0.42;
+  fit(bounds, aspect = DEFAULT_FIT_ASPECT) {
+    const compact = isCompactBounds(bounds);
+    const asp = Number.isFinite(aspect) && aspect > 0.2 ? aspect : DEFAULT_FIT_ASPECT;
+    const dz = Math.max(0, bounds.maxZ - bounds.minZ);
+    this.target = [
+      bounds.cx,
+      bounds.cy,
+      bounds.cz + (compact ? dz * HERO_Z_BIAS : 0),
+    ];
+    if (compact) {
+      this.yaw = HERO_YAW;
+      this.pitch = HERO_PITCH;
+      this.orbitPitchAmp = 0.08;
+      this.orbitDistAmp = 0.04;
+      this.distance = Math.max(bounds.radius * 0.9, 0.4);
+      const fill = HERO_FILL;
+      for (let i = 0; i < 8; i++) {
+        this.far = Math.max(Z_FAR, this.distance * 12);
+        this.near = Math.max(0.05, this.distance / 2000);
+        const span = aabbNdcSpan(bounds, this.mvp(asp));
+        const ndc = Math.max(span.ndcW, span.ndcH);
+        if (ndc < 1e-6) break;
+        this.distance *= ndc / (2 * fill);
+      }
+    } else {
+      this.yaw = WIDE_YAW;
+      this.pitch = WIDE_PITCH;
+      this.orbitPitchAmp = 0.13;
+      this.orbitDistAmp = 0.09;
+      this.distance = Math.max(bounds.radius * 2.15, 20);
+    }
     this.far = Math.max(Z_FAR, this.distance * 12);
-    this.near = Math.max(0.05, this.distance / 2000);
+    this.near = Math.max(compact ? 0.05 : Z_NEAR, this.distance / 2000);
     this.minDistance = Math.max(bounds.radius * 0.08, 0.05);
     this.maxDistance = Math.max(bounds.radius * 40, this.distance * 8, 4000);
+    this.distance = Math.min(this.maxDistance, Math.max(this.minDistance, this.distance));
     this.fitYaw = this.yaw;
     this.fitPitch = this.pitch;
     this.fitDistance = this.distance;
@@ -357,14 +468,16 @@ export class OrbitCamera {
     const y0 = this.fitYaw ?? 0.72;
     const p0 = this.fitPitch ?? 0.42;
     const d0 = this.fitDistance ?? this.distance;
+    const pitchAmp = this.orbitPitchAmp ?? 0.13;
+    const distAmp = this.orbitDistAmp ?? 0.09;
     this.yaw = y0 + t * 0.52;
     this.pitch = Math.min(
       this.maxPitch,
-      Math.max(this.minPitch, p0 + Math.sin(t * 0.73) * 0.13),
+      Math.max(this.minPitch, p0 + Math.sin(t * 0.73) * pitchAmp),
     );
     this.distance = Math.min(
       this.maxDistance,
-      Math.max(this.minDistance, d0 * (1 + 0.09 * Math.sin(t * 0.41))),
+      Math.max(this.minDistance, d0 * (1 + distAmp * Math.sin(t * 0.41))),
     );
   }
 

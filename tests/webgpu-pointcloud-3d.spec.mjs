@@ -77,6 +77,25 @@ test('3D point-cloud showcase — load, fallback, camera, benchmark JSON', async
   expect(report.wasm, 'wasm status recorded').toBeTruthy();
   expect(report.camera, 'camera pose').toBeTruthy();
   expect(report.tieRule, 'tie rule').toMatch(/smaller/i);
+  expect(report.camera.yaw, 'hero 3/4 yaw').toBeCloseTo(0.78, 1);
+  expect(report.camera.distance, 'hero camera pulled in vs old 20-unit floor').toBeLessThan(12);
+  expect(report.timestampQuery, 'timestamp-query HUD state').toBeTruthy();
+  expect(report.timestampQuery.visible, 'WebGL must hide GPU pass timings').toBe(
+    false,
+  );
+  expect(report.timestampQuery.computeMs).toBeNull();
+  expect(report.timestampQuery.resolveMs).toBeNull();
+  expect(report.timestampQuery.totalMs).toBeNull();
+  expect(String(report.timestampQuery.label || '')).toMatch(/n\/a \(WebGL\)/i);
+  expect(
+    await page.locator('#liveHudWebglPass').isVisible(),
+    'in-viewport HUD shows GPU pass: n/a (WebGL)',
+  ).toBe(true);
+  expect(
+    await page.locator('#liveHudPass').isHidden(),
+    'WebGPU pass bar hidden while three.js WebGL is active',
+  ).toBe(true);
+  expect(await page.locator('#hudGpuPass').innerText()).toMatch(/n\/a \(WebGL\)/i);
   expect(report.dispatch, '2D compute dispatch').toBeTruthy();
   expect(report.dispatch.wgX).toBeLessThanOrEqual(65535);
   expect(report.dispatch.wgY).toBeLessThanOrEqual(65535);
@@ -116,7 +135,10 @@ test('3D point-cloud showcase — load, fallback, camera, benchmark JSON', async
   await page.locator('#resetBtn').click();
   await page.waitForTimeout(120);
   const yawReset = await page.evaluate(() => window.__pc3dReport.camera.yaw);
-  expect(Math.abs(yawReset - 0.72) < 0.05, 'reset restores default yaw').toBe(
+  expect(Math.abs(yawReset - yaw0) < 0.05, 'reset restores default hero yaw').toBe(
+    true,
+  );
+  expect(Math.abs(yawReset - 0.78) < 0.05, 'reset yaw is the 3/4 hero pose').toBe(
     true,
   );
 
@@ -136,6 +158,21 @@ test('3D point-cloud showcase — load, fallback, camera, benchmark JSON', async
   await page.locator('[data-view="webgl"]').click();
   await page.waitForTimeout(200);
   expect(await page.evaluate(() => window.__pc3dReport.viewMode)).toBe('webgl');
+  const webglHud = await page.evaluate(() => {
+    const r = window.__pc3dReport;
+    return {
+      label: r.timestampQuery?.label,
+      visible: r.timestampQuery?.visible,
+      computeMs: r.timestampQuery?.computeMs,
+      passHidden: document.getElementById('liveHudPass')?.hidden,
+      webglShown: !document.getElementById('liveHudWebglPass')?.hidden,
+    };
+  });
+  expect(webglHud.visible).toBe(false);
+  expect(webglHud.computeMs).toBeNull();
+  expect(String(webglHud.label)).toMatch(/n\/a \(WebGL\)/i);
+  expect(webglHud.passHidden).toBe(true);
+  expect(webglHud.webglShown).toBe(true);
 
   const u32Btn = page.locator('[data-pack="u32"]');
   expect(await u32Btn.count(), '32-bit (16+16) renderer toggle exists').toBe(1);
