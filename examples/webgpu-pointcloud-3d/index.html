@@ -1,0 +1,530 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>wasm-spatial-core — WebGPU 3D point cloud (atomic-vec2u-min-max)</title>
+  <style>
+    :root {
+      --bg: #0d1117;
+      --card: #161b22;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent: #58a6ff;
+      --green: #3fb950;
+      --orange: #d29922;
+      --red: #f85149;
+      --purple: #bc8cff;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { height: 100%; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+    .workbench {
+      flex: 1;
+      display: flex;
+      min-height: 0;
+    }
+    .sidebar {
+      width: 320px;
+      flex-shrink: 0;
+      border-right: 1px solid var(--border);
+      overflow-y: auto;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .headline h1 {
+      font-size: 1.05rem;
+      font-weight: 700;
+      background: linear-gradient(135deg, var(--accent), var(--purple));
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      background-clip: text;
+    }
+    .lede { color: var(--muted); font-size: 0.78rem; line-height: 1.45; margin-top: 4px; }
+    .row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 0.15rem 0.55rem;
+      border-radius: 999px;
+      font-size: 0.7rem;
+      font-weight: 650;
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .badge-yes { background: rgba(63,185,80,0.15); color: var(--green); border-color: transparent; }
+    .badge-no { background: rgba(248,81,73,0.15); color: var(--red); border-color: transparent; }
+    .badge-warn { background: rgba(210,153,34,0.15); color: var(--orange); border-color: transparent; }
+    .badge-muted { background: rgba(88,166,255,0.08); color: var(--accent); }
+    .panel {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+    }
+    .panel h2 {
+      font-size: 0.75rem;
+      color: var(--accent);
+      margin-bottom: 8px;
+      font-weight: 650;
+    }
+    label { display: block; color: var(--muted); font-size: 0.72rem; margin: 6px 0 3px; }
+    select, input[type="checkbox"] + span { font: inherit; }
+    select {
+      width: 100%;
+      background: #010409;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 0.35rem 0.5rem;
+      font-size: 0.8rem;
+    }
+    .seg { display: flex; gap: 4px; flex-wrap: wrap; }
+    .seg button, button {
+      background: #21262d;
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 0.32rem 0.6rem;
+      border-radius: 6px;
+      font: inherit;
+      font-size: 0.75rem;
+      cursor: pointer;
+    }
+    .seg button.active, .seg button:hover, button:hover { border-color: var(--accent); }
+    .seg button.active { background: rgba(88,166,255,0.16); color: var(--accent); }
+    button.primary {
+      background: linear-gradient(135deg, #238636, #2ea043);
+      border-color: #238636;
+      color: #fff;
+      font-weight: 650;
+      width: 100%;
+      margin-top: 6px;
+    }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .check { display: flex; gap: 6px; align-items: center; color: var(--muted); font-size: 0.78rem; margin-top: 6px; }
+    .drop-zone {
+      border: 2px dashed var(--border);
+      border-radius: 8px;
+      padding: 12px 8px;
+      text-align: center;
+      cursor: pointer;
+      color: var(--muted);
+      font-size: 0.75rem;
+      line-height: 1.4;
+    }
+    .drop-zone:hover, .drop-zone.drag-over {
+      border-color: var(--accent);
+      background: rgba(88,166,255,0.06);
+      color: var(--accent);
+    }
+    .callout { font-size: 0.72rem; color: var(--muted); line-height: 1.45; }
+    .callout code, code {
+      font-size: 0.7rem;
+      background: rgba(0,0,0,0.35);
+      padding: 0.05rem 0.28rem;
+      border-radius: 3px;
+    }
+    .stat { display: flex; justify-content: space-between; gap: 8px; font-size: 0.75rem; padding: 2px 0; }
+    .stat span:first-child { color: var(--muted); }
+    .stat span:last-child { font-variant-numeric: tabular-nums; text-align: right; }
+    .mono { font-family: ui-monospace, 'SF Mono', Menlo, monospace; font-size: 0.72rem; }
+    a { color: var(--accent); }
+    #fatal {
+      margin: 0;
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: rgba(248,81,73,0.12);
+      color: var(--red);
+      font-size: 0.75rem;
+      white-space: pre-wrap;
+    }
+    .stage-wrap {
+      flex: 1;
+      min-width: 0;
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      background: #010409;
+    }
+    #stage {
+      flex: 1;
+      display: grid;
+      min-height: 0;
+      position: relative;
+    }
+    #stage[data-mode="webgpu"] { grid-template-columns: 1fr; }
+    #stage[data-mode="webgl"] { grid-template-columns: 1fr; }
+    #stage[data-mode="split"] { grid-template-columns: 1fr 1fr; }
+    .pane {
+      position: relative;
+      min-width: 0;
+      min-height: 0;
+      border-left: 1px solid var(--border);
+    }
+    .pane:first-child { border-left: none; }
+    .pane canvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+      background: #010409;
+    }
+    .pane-label {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      z-index: 2;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: rgba(1,4,9,0.72);
+      border: 1px solid var(--border);
+      font-size: 0.7rem;
+      color: var(--text);
+      pointer-events: none;
+    }
+    .pane-overlay {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      text-align: center;
+      background: rgba(13,17,23,0.92);
+      color: var(--orange);
+      font-size: 0.85rem;
+      line-height: 1.5;
+      z-index: 3;
+    }
+    /* display:flex above would otherwise override UA [hidden] { display:none }. */
+    .pane-overlay[hidden] { display: none; }
+    .hint, #busy {
+      position: absolute;
+      inset: 0;
+      align-items: center;
+      justify-content: center;
+      flex-direction: column;
+      gap: 10px;
+      z-index: 4;
+      background: rgba(1,4,9,0.55);
+      color: var(--muted);
+      font-size: 0.9rem;
+      pointer-events: none;
+    }
+    .hint:not([hidden]), #busy:not([hidden]) { display: flex; }
+    .spinner {
+      width: 28px; height: 28px;
+      border: 3px solid rgba(255,255,255,0.12);
+      border-top-color: var(--accent);
+      border-radius: 50%;
+      animation: spin 0.8s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .live-hud {
+      position: absolute;
+      top: 42px;
+      right: 12px;
+      z-index: 5;
+      min-width: 248px;
+      max-width: min(340px, calc(100% - 24px));
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: rgba(1, 4, 9, 0.82);
+      border: 1px solid rgba(230, 237, 243, 0.28);
+      color: #f0f6fc;
+      font-variant-numeric: tabular-nums;
+      pointer-events: none;
+      box-shadow: 0 10px 32px rgba(0, 0, 0, 0.45);
+      backdrop-filter: blur(10px);
+    }
+    .live-hud[hidden] { display: none !important; }
+    .live-hud-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 10px;
+      margin-bottom: 6px;
+      font-size: 0.78rem;
+      font-weight: 650;
+    }
+    .live-hud-badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.68rem;
+      letter-spacing: 0.01em;
+      border: 1px solid rgba(255,255,255,0.2);
+      background: rgba(88, 166, 255, 0.22);
+    }
+    .live-hud-badge[data-kind="u32"] {
+      background: rgba(248, 81, 73, 0.28);
+      border-color: rgba(248, 81, 73, 0.55);
+    }
+    .live-hud-badge[data-kind="webgl"] {
+      background: rgba(210, 153, 34, 0.28);
+      border-color: rgba(210, 153, 34, 0.55);
+    }
+    .live-hud-bar { margin-top: 8px; }
+    .live-hud-bar[hidden], .live-hud-webgl-pass[hidden] { display: none; }
+    .live-hud-webgl-pass {
+      margin-top: 8px;
+      font-size: 0.72rem;
+      color: #c9d1d9;
+      font-weight: 650;
+    }
+    .live-hud-bar-track {
+      display: flex;
+      height: 10px;
+      border-radius: 999px;
+      overflow: hidden;
+      background: rgba(255,255,255,0.08);
+      outline: 1px solid rgba(255,255,255,0.12);
+    }
+    .live-hud-bar-track .seg { height: 100%; min-width: 0; }
+    .live-hud-bar-track .splat { background: #58a6ff; }
+    .live-hud-bar-track .resolve { background: #3fb950; }
+    .live-hud-bar-legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 12px;
+      margin-top: 6px;
+      font-size: 0.66rem;
+      color: #c9d1d9;
+    }
+    .live-hud-bar-legend em { font-style: normal; color: #fff; font-weight: 700; }
+    .pack-explain {
+      margin-top: 8px;
+      padding: 6px 8px;
+      border-left: 2px solid var(--orange);
+      color: var(--muted);
+      font-size: 0.72rem;
+      line-height: 1.4;
+    }
+    .credit {
+      font-size: 0.7rem;
+      color: var(--muted);
+      line-height: 1.4;
+      margin-top: 8px;
+    }
+    .footer-help {
+      padding: 6px 12px;
+      border-top: 1px solid var(--border);
+      font-size: 0.7rem;
+      color: var(--muted);
+    }
+    pre.log {
+      background: #010409;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px;
+      font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+      font-size: 0.65rem;
+      color: var(--muted);
+      max-height: 120px;
+      overflow: auto;
+      white-space: pre-wrap;
+    }
+    @media (max-width: 900px) {
+      .workbench { flex-direction: column; }
+      .sidebar { width: 100%; max-height: 42vh; border-right: none; border-bottom: 1px solid var(--border); }
+      #stage[data-mode="split"] { grid-template-columns: 1fr; grid-template-rows: 1fr 1fr; }
+    }
+  </style>
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"
+    }
+  }
+  </script>
+</head>
+<body>
+  <div class="workbench">
+    <aside class="sidebar">
+      <div class="headline">
+        <h1>WebGPU 3D compute splat</h1>
+        <p class="lede">
+          Smithsonian CC0 Triceratops scan, surface-sampled to 20M points.
+          GPU path packs <strong>depth in the high 32 bits</strong>
+          and <strong>point id in the low 32 bits</strong>, then
+          <code>atomicStoreMin</code> keeps the closest fragment.
+        </p>
+      </div>
+      <div class="row">
+        <span class="badge badge-muted" id="featureBadge">feature: detecting…</span>
+        <span class="badge badge-muted" id="statusBadge">status: init</span>
+        <span class="badge badge-muted" id="wasmBadge">WASM: …</span>
+      </div>
+      <div id="fatal" hidden></div>
+
+      <div class="panel">
+        <h2>Point cloud</h2>
+        <label for="sceneSelect">Scene</label>
+        <select id="sceneSelect">
+          <option value="hero" selected>Smithsonian Triceratops (CC0 scan)</option>
+          <option value="synthetic">Synthetic urban + terrain</option>
+        </select>
+        <label for="countSelect">Point count</label>
+        <select id="countSelect">
+          <option value="500000">500,000</option>
+          <option value="1000000" selected>1,000,000</option>
+          <option value="2000000">2,000,000</option>
+          <option value="5000000">5,000,000</option>
+          <option value="10000000">10,000,000</option>
+          <option value="20000000">20,000,000</option>
+        </select>
+        <button class="primary" id="genBtn" type="button">Load scene</button>
+        <p class="credit" id="heroCredit">
+          Hero: <em>Triceratops horridus</em> Marsh, 1889 — Smithsonian NMNH
+          Paleobiology (USNM PAL500000),
+          <a href="https://3d.si.edu/object/3d/triceratops-horridus-marsh-1889:d8c623be-4ebc-11ea-b77f-2e728ce88125" target="_blank" rel="noopener">CC0 / public domain</a>.
+          Compact quantized mesh (~1.5&nbsp;MB); 500K–20M points are deterministic surface samples of that scan.
+        </p>
+        <p class="callout" id="limitNote" hidden></p>
+        <div class="drop-zone" id="dropZone">
+          Drop a local <code>.las</code> / <code>.laz</code> here<br />or click to browse
+          <div class="callout" id="dropHint" style="margin-top:6px">Zero upload — parsed in-browser by wasm-spatial-core.</div>
+        </div>
+        <input id="fileInput" type="file" accept=".las,.laz,.ply,.pcd,.obj" hidden />
+        <div class="stat"><span>Source</span><span id="statSource">—</span></div>
+        <div class="stat"><span>Points</span><span id="statCount" class="mono">0</span></div>
+        <div class="stat"><span>Bounds</span><span id="statBounds" class="mono">—</span></div>
+      </div>
+
+      <div class="panel">
+        <h2>Renderer</h2>
+        <div class="seg">
+          <button type="button" data-view="webgpu" data-pack="atomic64" id="btnViewGpu">WebGPU atomic64</button>
+          <button type="button" data-view="webgpu" data-pack="u32" id="btnViewU32">WebGPU 32-bit (16+16)</button>
+          <button type="button" data-view="webgl">three.js WebGL</button>
+          <button type="button" data-view="split">Split</button>
+        </div>
+        <p class="pack-explain" id="packExplain">
+          32-bit (16+16) packs 16-bit depth in the high half and a truncated 16-bit id in the low half of one <code>atomic&lt;u32&gt;</code> — ID wrap and z-fighting are why 64-bit <code>atomic-vec2u-min-max</code> is required.
+        </p>
+        <p class="callout" style="margin-top:8px">
+          Same cloud, same camera, same backing-store size when toggling.
+          Split uses two viewports (half width) — FPS is not comparable to full-frame.
+          Split keeps both GPU pipelines resident.
+        </p>
+        <label>Color</label>
+        <div class="seg">
+          <button type="button" data-color="elevation" class="active">Elevation</button>
+          <button type="button" data-color="rgb">RGB</button>
+          <button type="button" data-color="depth">Depth</button>
+        </div>
+        <label for="pointSize">Point size</label>
+        <select id="pointSize">
+          <option value="1" selected>1 px</option>
+          <option value="2">2 px</option>
+        </select>
+        <div class="seg" style="margin-top:8px">
+          <button type="button" id="resetBtn">Reset camera</button>
+        </div>
+        <label class="check"><input type="checkbox" id="autoOrbit" /> Auto-orbit flythrough (Space)</label>
+        <label class="check"><input type="checkbox" id="hudToggle" checked /> In-viewport HUD (H)</label>
+      </div>
+
+      <div class="panel">
+        <h2>Telemetry</h2>
+        <div class="stat"><span>FPS (rolling)</span><span id="hudFps" class="mono">—</span></div>
+        <div class="stat"><span>Frame median / p95</span><span class="mono"><span id="hudMedian">—</span> / <span id="hudP95">—</span> ms</span></div>
+        <div class="stat"><span>GPU pass (timestamp-query)</span><span id="hudGpuPass" class="mono">—</span></div>
+        <div class="stat"><span>Active renderer</span><span id="hudRenderer" class="mono">—</span></div>
+        <div class="stat"><span>Points</span><span id="hudPoints" class="mono">0</span></div>
+        <div class="stat"><span>GPU adapter</span><span id="hudAdapter" class="mono">—</span></div>
+        <p class="callout" style="margin-top:8px">
+          Wall-clock frame time includes JS + present. GPU pass time is recorded
+          only when <code>timestamp-query</code> is present, and is <em>not</em> the same number.
+        </p>
+        <button type="button" id="copyBtn" style="margin-top:8px;width:100%">Copy Benchmark JSON</button>
+      </div>
+
+      <div class="panel">
+        <h2>What this is</h2>
+        <p class="callout">
+          <code>atomic&lt;vec2u&gt;</code> is a 64-bit unsigned integer.
+          Component 0 = point id (low 32), component 1 = depth (high 32).
+          Only <code>atomicStoreMin</code> / <code>atomicStoreMax</code> — no <code>atomicLoad</code>.
+          Availability is <code>adapter.features.has("atomic-vec2u-min-max")</code>,
+          never a Chrome version check. Chromium 157+ may still lack the GPU bit;
+          Safari / Firefox / SwiftShader typically do not expose it, and this page
+          falls back to three.js WebGL <code>Points</code> instead of going blank.
+        </p>
+        <p class="callout" style="margin-top:8px">
+          Operator lab (2D fixture): <a href="../webgpu-atomic64-lab/index.html">webgpu-atomic64-lab</a>.
+          This page does not change the npm public API.
+        </p>
+      </div>
+
+      <div class="panel">
+        <h2>Log</h2>
+        <pre class="log" id="log">starting…</pre>
+      </div>
+      <div class="panel">
+        <h2>Benchmark JSON (<code>window.__pc3dReport</code>)</h2>
+        <pre class="log" id="jsonOut">{}</pre>
+      </div>
+    </aside>
+
+    <div class="stage-wrap">
+      <div id="stage" data-mode="webgl">
+        <div class="pane" id="paneGpu">
+          <div class="pane-label" id="gpuPaneLabel">WebGPU atomic64</div>
+          <canvas id="gpuCanvas"></canvas>
+          <div class="pane-overlay" id="gpuOverlay" hidden>
+            <div>
+              <strong>atomic-vec2u-min-max: unavailable</strong><br />
+              This adapter did not expose the feature.
+              The 3D scene is rendered with three.js WebGL Points.
+            </div>
+          </div>
+        </div>
+        <div class="pane" id="paneGl">
+          <div class="pane-label">three.js WebGL Points</div>
+          <canvas id="glCanvas"></canvas>
+        </div>
+        <div class="live-hud" id="liveHud">
+          <div class="live-hud-row">
+            <span class="live-hud-badge" id="liveHudBadge" data-kind="atomic64">WebGPU atomic64</span>
+            <span id="liveHudPts">— pts</span>
+          </div>
+          <div class="live-hud-row">
+            <span id="liveHudFps">— FPS</span>
+            <span id="liveHudFrame">— ms</span>
+          </div>
+          <div class="live-hud-webgl-pass" id="liveHudWebglPass" hidden>GPU pass: n/a (WebGL)</div>
+          <div class="live-hud-bar" id="liveHudPass">
+            <div class="live-hud-bar-track">
+              <div class="seg splat" id="liveHudSplat"></div>
+              <div class="seg resolve" id="liveHudResolve"></div>
+            </div>
+            <div class="live-hud-bar-legend">
+              <span>compute splat <em id="liveHudSplatMs">—</em></span>
+              <span>resolve <em id="liveHudResolveMs">—</em></span>
+              <span>total <em id="liveHudGpuTotal">—</em></span>
+            </div>
+          </div>
+        </div>
+        <div class="hint" id="hint" hidden>Load a scene or drop a LAS file.</div>
+        <div id="busy"><div class="spinner"></div><span id="busyText">Loading…</span></div>
+      </div>
+      <div class="footer-help">
+        Drag orbit · Shift / right-drag pan · scroll zoom · <kbd>R</kbd> reset ·
+        <kbd>Space</kbd> auto-orbit · <kbd>H</kbd> HUD ·
+        <kbd>1</kbd> elevation · <kbd>2</kbd> RGB · <kbd>3</kbd> depth
+      </div>
+    </div>
+  </div>
+  <script type="module" src="./app.mjs"></script>
+</body>
+</html>

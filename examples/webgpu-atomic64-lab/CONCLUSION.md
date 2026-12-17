@@ -40,6 +40,8 @@ reference still stands.
 
 ## Recommendation
 
+The interactive 3D million-point demo that productizes this operator (with
+WebGL fallback) lives in [`../webgpu-pointcloud-3d/`](../webgpu-pointcloud-3d/).
 Keep this directory as a **disposable lab**. Do not request
 `atomic-vec2u-min-max` in `npm/webgpu.ts`. Do not put a vis-buffer into GIS
 `/tools/point-cloud` or `/tools/3d-viewer`. Revisit only if the engine grows

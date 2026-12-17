@@ -19,7 +19,7 @@ const PORT = process.env.TERRAIN_TEST_PORT || 8090;
 
 export default defineConfig({
   testDir: './tests',
-  testMatch: /(cesium-terrain|webgpu-bench|webgpu-atomic64-lab)\.spec\.mjs$/,
+  testMatch: /(cesium-terrain|webgpu-bench|webgpu-atomic64-lab|webgpu-pointcloud-3d)\.spec\.mjs$/,
   // Headless Cesium + WebGL init + tile fetch is slow; give one test plenty
   // of headroom. The per-step waits inside the spec are tighter. The webgpu
   // bench needs even more (10M-point transform + GPU shader compile).

@@ -112,6 +112,7 @@ HTML
 # Short URLs used in README / API docs → canonical example pages.
 write_demo_redirect demos            ../examples/index.html
 write_demo_redirect point-cloud      ../examples/point-cloud-demo/index.html
+write_demo_redirect webgpu-3d        ../examples/webgpu-pointcloud-3d/index.html
 write_demo_redirect cesium-workflow  ../examples/cesium-workflow/index.html
 write_demo_redirect terrain          ../examples/terrain-demo/index.html
 
@@ -121,6 +122,7 @@ echo "Site ready at $OUT/"
 echo "  Brand showcase:  site/index.html   (root / redirects here)"
 echo "  Demo hub:        examples/index.html   (/demos)"
 echo "  Three.js PCloud: examples/point-cloud-demo/index.html"
+echo "  WebGPU 3D PC:    examples/webgpu-pointcloud-3d/index.html"
 echo "  Cesium PCloud:   examples/point-cloud-cesium/index.html"
 echo "  Cesium workflow: examples/cesium-workflow/index.html"
 echo "  Terrain:         examples/terrain-demo/index.html"
