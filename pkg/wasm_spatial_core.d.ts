@@ -344,6 +344,19 @@ export class LazyGeoJsonIter {
 }
 
 /**
+ * Render in a local frame. Add origin in Float64 to reconstruct world coordinates.
+ */
+export class LocalLasCloud {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    readonly colors: Uint8Array | undefined;
+    readonly origin: Float64Array;
+    readonly pointCount: number;
+    readonly positions: Float32Array;
+}
+
+/**
  * WASM linear memory usage info.
  */
 export class MemoryInfo {
@@ -3054,6 +3067,8 @@ export function parseLasPointAt(bytes: Uint8Array, offset: number, point_format:
  */
 export function parseLasPoints(bytes: Uint8Array): LasPointCloud;
 
+export function parseLasPointsLocal(bytes: Uint8Array): LocalLasCloud;
+
 /**
  * Parse LAS points with a JS progress callback. Reports every 10,000 points.
  */
@@ -3602,20 +3617,27 @@ export function supportsWebGpu(): boolean;
 export function supportsWorker(): boolean;
 
 /**
+ * Local east/south spans in metres between outer sample centres.
+ * Use the WGS84 radii of curvature at the centre of a regional grid.
+ */
+export function terrainMetricSpan(bounds: Float64Array, width: number, height: number, projected_metres: boolean): Float64Array;
+
+/**
  * Convert a terrain heightmap directly to a GLB mesh (TRIANGLES primitive mode).
  *
  * Automatically generates normals from the height gradient.
  *
  * # Arguments
- * - `heights`: `Float32Array` of elevation values (row-major, bottom-to-top or top-to-bottom)
+ * - `heights`: `Float32Array` of elevation values (metres, north row first, replace NoData before export)
  * - `width`: Number of columns in the grid
  * - `height`: Number of rows in the grid
- * - `bounds`: `[west, south, east, north]` in geographic or projected coordinates
+ * - `bounds`: `[west, south, east, north]` outer pixel edges in WGS84 (regional grids up to 5°)
+ * - `projected_metres`: set true for projected metre bounds. Horizontal origin is the grid centre.
  *
  * # Returns
  * `Uint8Array` containing the complete GLB binary.
  */
-export function terrainToGlb(heights: Float32Array, width: number, height: number, bounds: Float64Array): Uint8Array;
+export function terrainToGlb(heights: Float32Array, width: number, height: number, bounds: Float64Array, projected_metres?: boolean | null): Uint8Array;
 
 /**
  * Get the number of available threads for parallel processing.
@@ -3799,6 +3821,7 @@ export interface InitOutput {
     readonly __wbg_lasheader_free: (a: number, b: number) => void;
     readonly __wbg_lasheaderinfo_free: (a: number, b: number) => void;
     readonly __wbg_lazygeojsoniter_free: (a: number, b: number) => void;
+    readonly __wbg_locallascloud_free: (a: number, b: number) => void;
     readonly __wbg_memoryinfo_free: (a: number, b: number) => void;
     readonly __wbg_mvtfeature_free: (a: number, b: number) => void;
     readonly __wbg_mvtlayer_free: (a: number, b: number) => void;
@@ -4031,6 +4054,9 @@ export interface InitOutput {
     readonly lazygeojsoniter_nextFeature: (a: number) => number;
     readonly lazygeojsoniter_remaining: (a: number) => number;
     readonly lazygeojsoniter_total: (a: number) => number;
+    readonly locallascloud_colors: (a: number) => number;
+    readonly locallascloud_origin: (a: number) => number;
+    readonly locallascloud_positions: (a: number) => number;
     readonly memoryInfo: () => number;
     readonly memoryinfo_remaining: (a: number) => number;
     readonly memoryinfo_total: (a: number) => number;
@@ -4084,6 +4110,7 @@ export interface InitOutput {
     readonly parseLasHeaderOnly: (a: number, b: number, c: number) => void;
     readonly parseLasPointAt: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly parseLasPoints: (a: number, b: number, c: number) => void;
+    readonly parseLasPointsLocal: (a: number, b: number, c: number) => void;
     readonly parseLasPointsWithProgress: (a: number, b: number, c: number, d: number) => void;
     readonly parseLasPointsWithProgressAndAbort: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly parseLazPoints: (a: number, b: number, c: number) => void;
@@ -4177,7 +4204,8 @@ export interface InitOutput {
     readonly suggestCrsHeuristic: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly supportsE57: () => number;
     readonly supportsWorker: () => number;
-    readonly terrainToGlb: (a: number, b: number, c: number, d: number) => number;
+    readonly terrainMetricSpan: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
+    readonly terrainToGlb: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly terraintilesetresult_tile: (a: number, b: number) => number;
     readonly terraintilesetresult_tileUri: (a: number, b: number, c: number) => void;
     readonly terraintilesetresult_tile_count: (a: number) => number;
@@ -4286,6 +4314,7 @@ export interface InitOutput {
     readonly lasheaderinfo_zOffset: (a: number) => number;
     readonly lasheaderinfo_zScale: (a: number) => number;
     readonly laspointcloud_pointCount: (a: number) => number;
+    readonly locallascloud_pointCount: (a: number) => number;
     readonly mvtlayerdecoded_extent: (a: number) => number;
     readonly pcdpointcloud_pointCount: (a: number) => number;
     readonly pointcloudstats_avgSpacing: (a: number) => number;
@@ -4340,9 +4369,9 @@ export interface InitOutput {
     readonly laspointcloud_positions: (a: number) => number;
     readonly laspointcloud_colors: (a: number) => number;
     readonly __wbg_laspointcloud_free: (a: number, b: number) => void;
-    readonly __wasm_bindgen_func_elem_2695: (a: number, b: number, c: number, d: number) => void;
-    readonly __wasm_bindgen_func_elem_2709: (a: number, b: number, c: number, d: number) => void;
-    readonly __wasm_bindgen_func_elem_554: (a: number, b: number, c: number) => void;
+    readonly __wasm_bindgen_func_elem_2746: (a: number, b: number, c: number, d: number) => void;
+    readonly __wasm_bindgen_func_elem_2760: (a: number, b: number, c: number, d: number) => void;
+    readonly __wasm_bindgen_func_elem_567: (a: number, b: number, c: number) => void;
     readonly __wbindgen_export: (a: number, b: number) => number;
     readonly __wbindgen_export2: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_export3: (a: number) => void;

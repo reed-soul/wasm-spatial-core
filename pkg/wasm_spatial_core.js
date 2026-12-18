@@ -930,6 +930,57 @@ export class LazyGeoJsonIter {
 if (Symbol.dispose) LazyGeoJsonIter.prototype[Symbol.dispose] = LazyGeoJsonIter.prototype.free;
 
 /**
+ * Render in a local frame. Add origin in Float64 to reconstruct world coordinates.
+ */
+export class LocalLasCloud {
+    static __wrap(ptr) {
+        const obj = Object.create(LocalLasCloud.prototype);
+        obj.__wbg_ptr = ptr;
+        LocalLasCloudFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        LocalLasCloudFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_locallascloud_free(ptr, 0);
+    }
+    /**
+     * @returns {Uint8Array | undefined}
+     */
+    get colors() {
+        const ret = wasm.locallascloud_colors(this.__wbg_ptr);
+        return takeObject(ret);
+    }
+    /**
+     * @returns {Float64Array}
+     */
+    get origin() {
+        const ret = wasm.locallascloud_origin(this.__wbg_ptr);
+        return takeObject(ret);
+    }
+    /**
+     * @returns {number}
+     */
+    get pointCount() {
+        const ret = wasm.locallascloud_pointCount(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {Float32Array}
+     */
+    get positions() {
+        const ret = wasm.locallascloud_positions(this.__wbg_ptr);
+        return takeObject(ret);
+    }
+}
+if (Symbol.dispose) LocalLasCloud.prototype[Symbol.dispose] = LocalLasCloud.prototype.free;
+
+/**
  * WASM linear memory usage info.
  */
 export class MemoryInfo {
@@ -8050,6 +8101,28 @@ export function parseLasPoints(bytes) {
 }
 
 /**
+ * @param {Uint8Array} bytes
+ * @returns {LocalLasCloud}
+ */
+export function parseLasPointsLocal(bytes) {
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+        const ptr0 = passArray8ToWasm0(bytes, wasm.__wbindgen_export);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.parseLasPointsLocal(retptr, ptr0, len0);
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+        if (r2) {
+            throw takeObject(r1);
+        }
+        return LocalLasCloud.__wrap(r0);
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+    }
+}
+
+/**
  * Parse LAS points with a JS progress callback. Reports every 10,000 points.
  * @param {Uint8Array} bytes
  * @param {Function} on_progress
@@ -9394,15 +9467,46 @@ export function supportsWorker() {
 }
 
 /**
+ * Local east/south spans in metres between outer sample centres.
+ * Use the WGS84 radii of curvature at the centre of a regional grid.
+ * @param {Float64Array} bounds
+ * @param {number} width
+ * @param {number} height
+ * @param {boolean} projected_metres
+ * @returns {Float64Array}
+ */
+export function terrainMetricSpan(bounds, width, height, projected_metres) {
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+        const ptr0 = passArrayF64ToWasm0(bounds, wasm.__wbindgen_export);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.terrainMetricSpan(retptr, ptr0, len0, width, height, projected_metres);
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+        var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
+        if (r3) {
+            throw takeObject(r2);
+        }
+        var v2 = getArrayF64FromWasm0(r0, r1).slice();
+        wasm.__wbindgen_export4(r0, r1 * 8, 8);
+        return v2;
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+    }
+}
+
+/**
  * Convert a terrain heightmap directly to a GLB mesh (TRIANGLES primitive mode).
  *
  * Automatically generates normals from the height gradient.
  *
  * # Arguments
- * - `heights`: `Float32Array` of elevation values (row-major, bottom-to-top or top-to-bottom)
+ * - `heights`: `Float32Array` of elevation values (metres, north row first, replace NoData before export)
  * - `width`: Number of columns in the grid
  * - `height`: Number of rows in the grid
- * - `bounds`: `[west, south, east, north]` in geographic or projected coordinates
+ * - `bounds`: `[west, south, east, north]` outer pixel edges in WGS84 (regional grids up to 5°)
+ * - `projected_metres`: set true for projected metre bounds. Horizontal origin is the grid centre.
  *
  * # Returns
  * `Uint8Array` containing the complete GLB binary.
@@ -9410,13 +9514,22 @@ export function supportsWorker() {
  * @param {number} width
  * @param {number} height
  * @param {Float64Array} bounds
+ * @param {boolean | null} [projected_metres]
  * @returns {Uint8Array}
  */
-export function terrainToGlb(heights, width, height, bounds) {
+export function terrainToGlb(heights, width, height, bounds, projected_metres) {
     try {
-        const ret = wasm.terrainToGlb(addBorrowedObject(heights), width, height, addBorrowedObject(bounds));
-        return takeObject(ret);
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+        wasm.terrainToGlb(retptr, addBorrowedObject(heights), width, height, addBorrowedObject(bounds), isLikeNone(projected_metres) ? 0xFFFFFF : projected_metres ? 1 : 0);
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+        if (r2) {
+            throw takeObject(r1);
+        }
+        return takeObject(r0);
     } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
         heap[stack_pointer++] = undefined;
         heap[stack_pointer++] = undefined;
     }
@@ -9988,7 +10101,7 @@ function __wbg_get_imports() {
                     const a = state0.a;
                     state0.a = 0;
                     try {
-                        return __wasm_bindgen_func_elem_2709(a, state0.b, arg0, arg1);
+                        return __wasm_bindgen_func_elem_2760(a, state0.b, arg0, arg1);
                     } finally {
                         state0.a = a;
                     }
@@ -10129,13 +10242,13 @@ function __wbg_get_imports() {
             return addHeapObject(ret);
         },
         __wbindgen_cast_0000000000000001: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 426, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_2695);
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 429, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_2746);
             return addHeapObject(ret);
         },
         __wbindgen_cast_0000000000000002: function(arg0, arg1) {
             // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 57, ret: Unit, inner_ret: Some(Unit) }, mutable: false }) -> Externref`.
-            const ret = makeClosure(arg0, arg1, __wasm_bindgen_func_elem_554);
+            const ret = makeClosure(arg0, arg1, __wasm_bindgen_func_elem_567);
             return addHeapObject(ret);
         },
         __wbindgen_cast_0000000000000003: function(arg0) {
@@ -10162,14 +10275,14 @@ function __wbg_get_imports() {
     };
 }
 
-function __wasm_bindgen_func_elem_554(arg0, arg1, arg2) {
-    wasm.__wasm_bindgen_func_elem_554(arg0, arg1, addHeapObject(arg2));
+function __wasm_bindgen_func_elem_567(arg0, arg1, arg2) {
+    wasm.__wasm_bindgen_func_elem_567(arg0, arg1, addHeapObject(arg2));
 }
 
-function __wasm_bindgen_func_elem_2695(arg0, arg1, arg2) {
+function __wasm_bindgen_func_elem_2746(arg0, arg1, arg2) {
     try {
         const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-        wasm.__wasm_bindgen_func_elem_2695(retptr, arg0, arg1, addHeapObject(arg2));
+        wasm.__wasm_bindgen_func_elem_2746(retptr, arg0, arg1, addHeapObject(arg2));
         var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
         var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
         if (r1) {
@@ -10180,8 +10293,8 @@ function __wasm_bindgen_func_elem_2695(arg0, arg1, arg2) {
     }
 }
 
-function __wasm_bindgen_func_elem_2709(arg0, arg1, arg2, arg3) {
-    wasm.__wasm_bindgen_func_elem_2709(arg0, arg1, addHeapObject(arg2), addHeapObject(arg3));
+function __wasm_bindgen_func_elem_2760(arg0, arg1, arg2, arg3) {
+    wasm.__wasm_bindgen_func_elem_2760(arg0, arg1, addHeapObject(arg2), addHeapObject(arg3));
 }
 
 const Cesium3DTileFinalization = (typeof FinalizationRegistry === 'undefined')
@@ -10220,6 +10333,9 @@ const LasPointCloudFinalization = (typeof FinalizationRegistry === 'undefined')
 const LazyGeoJsonIterFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_lazygeojsoniter_free(ptr, 1));
+const LocalLasCloudFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_locallascloud_free(ptr, 1));
 const MemoryInfoFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_memoryinfo_free(ptr, 1));

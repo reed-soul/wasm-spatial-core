@@ -189,6 +189,7 @@ the set in [`scripts/npm-wasm-features.txt`](./scripts/npm-wasm-features.txt)
 | Terrain deformation (flatten / cut / fill) | |
 | Spatial IR + GLB ingest | |
 | Mesh QEM / clip / OBB split | |
+| Browser GLB optimize (`optimizeGlb`, textures + QEM) | |
 | WebGPU layout constants + CPU fallback | |
 | Coordinates, GeoJSON, MVT, spatial analysis | |
 
