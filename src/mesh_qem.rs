@@ -120,12 +120,25 @@ pub fn simplify_mesh_qem_with_options(
         .texcoords
         .as_ref()
         .map(|t| t.chunks_exact(2).map(|c| [c[0], c[1]]).collect::<Vec<_>>());
+    let mut normals = mesh.normals.as_ref().map(|n| {
+        n.chunks_exact(3)
+            .map(|v| [v[0], v[1], v[2]])
+            .collect::<Vec<_>>()
+    });
+    if normals.as_ref().is_some_and(|n| n.len() != positions.len())
+        || texcoords
+            .as_ref()
+            .is_some_and(|uv| uv.len() != positions.len())
+    {
+        return Err(crate::errors::SpatialError::InvalidInput
+            .with_detail("vertex attribute count mismatch"));
+    }
     let mut indices = mesh.indices.clone();
     let mut quadrics = vec![Quadric::default(); positions.len()];
     let mut deleted = vec![false; positions.len()];
     let mut max_error = 0.0f64;
 
-    let seam_edges = if options.preserve_uv_seams {
+    let mut seam_edges = if options.preserve_uv_seams {
         let mut seams = texcoords
             .as_ref()
             .map(|uv| detect_uv_seam_edges(&indices, uv))
@@ -137,6 +150,26 @@ pub fn simplify_mesh_qem_with_options(
     } else {
         HashSet::new()
     };
+
+    // Split vertices at texture seams and material boundaries are not joined
+    // by an edge. Lock their endpoints too, or a neighboring collapse opens cracks.
+    let mut unavailable = deleted.clone();
+    if options.preserve_uv_seams && texcoords.is_some() {
+        let mut uses = std::collections::HashMap::new();
+        for face in indices.chunks_exact(3) {
+            for k in 0..3 {
+                *uses
+                    .entry(Edge::new(face[k], face[(k + 1) % 3]))
+                    .or_insert(0usize) += 1;
+            }
+        }
+        for (Edge(a, b), count) in uses {
+            if count != 2 {
+                unavailable[a as usize] = true;
+                unavailable[b as usize] = true;
+            }
+        }
+    }
 
     rebuild_quadrics(&positions, &indices, &mut quadrics);
 
@@ -157,7 +190,7 @@ pub fn simplify_mesh_qem_with_options(
                 texcoords.as_deref(),
                 &indices,
                 &quadrics,
-                &deleted,
+                &unavailable,
                 &seam_edges,
                 options.preserve_uv_seams,
             ));
@@ -202,12 +235,54 @@ pub fn simplify_mesh_qem_with_options(
         }
 
         stale_pops = 0;
-        max_error = max_error.max(fresh.cost.sqrt());
 
-        positions[a as usize] = fresh.position;
+        // Interpolate attributes at the projection of the QEM optimum onto this edge.
+        let (i, j) = (a as usize, b as usize);
+        let mut dot = 0.;
+        let mut len = 0.;
+        for k in 0..3 {
+            let delta = positions[j][k] - positions[i][k];
+            dot += (fresh.position[k] - positions[i][k]) * delta;
+            len += delta * delta;
+        }
+        let t = if len > 0. {
+            (dot / len).clamp(0., 1.) as f32
+        } else {
+            0.
+        };
+        if let Some(uv) = texcoords.as_mut() {
+            let next = std::array::from_fn(|k| uv[i][k] * (1. - t) + uv[j][k] * t);
+            if options.preserve_uv_seams
+                && (normals
+                    .as_ref()
+                    .is_some_and(|n| n[i].iter().zip(n[j]).map(|(u, v)| u * v).sum::<f32>() < 0.90)
+                    || folds_uv(&indices, uv, [a, b], next))
+            {
+                // Remember rejected candidates across heap rebuilds.
+                seam_edges.insert(candidate.edge);
+                continue;
+            }
+            uv[i] = next;
+        }
+        max_error = max_error.max(fresh.cost.sqrt());
+        if let Some(n) = normals.as_mut() {
+            let v: [f32; 3] = std::array::from_fn(|k| n[i][k] * (1. - t) + n[j][k] * t);
+            let length = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+            if length > 1e-8 {
+                n[i] = v.map(|x| x / length);
+            }
+        }
+        positions[i] = if options.preserve_uv_seams && texcoords.is_some() {
+            std::array::from_fn(|k| {
+                positions[i][k] + (positions[j][k] - positions[i][k]) * f64::from(t)
+            })
+        } else {
+            fresh.position
+        };
         let b_q = quadrics[b as usize];
         quadrics[a as usize].add(&b_q);
         deleted[b as usize] = true;
+        unavailable[b as usize] = true;
 
         for idx in indices.iter_mut() {
             if *idx == b {
@@ -224,7 +299,7 @@ pub fn simplify_mesh_qem_with_options(
                 &positions,
                 texcoords.as_deref(),
                 &quadrics,
-                &deleted,
+                &unavailable,
                 &seam_edges,
                 options.preserve_uv_seams,
             );
@@ -237,7 +312,7 @@ pub fn simplify_mesh_qem_with_options(
 
     compact_mesh(&mut positions, &mut indices, &deleted);
     if let Some(uv) = texcoords.as_mut() {
-        compact_texcoords(uv, &deleted);
+        compact_attributes(uv, &deleted);
     }
     remove_degenerate_triangles(&mut indices, &positions);
 
@@ -261,7 +336,10 @@ pub fn simplify_mesh_qem_with_options(
         metadata: mesh.metadata.clone(),
         positions: out_positions,
         indices,
-        normals: None,
+        normals: normals.map(|mut n| {
+            compact_attributes(&mut n, &deleted);
+            n.into_flattened()
+        }),
         texcoords: out_texcoords,
         mode: MeshChunk::MODE_TRIANGLES,
     };
@@ -433,7 +511,27 @@ fn push_edge_cost_if_valid(
     }
 }
 
-fn compact_texcoords(texcoords: &mut Vec<[f32; 2]>, deleted: &[bool]) {
+// Reject inverted or nearly flattened UV triangles around a collapse.
+fn folds_uv(indices: &[u32], uv: &[[f32; 2]], edge: [u32; 2], next: [f32; 2]) -> bool {
+    fn signed([a, b, c]: [[f32; 2]; 3]) -> f32 {
+        (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+    }
+    indices.chunks_exact(3).any(|f| {
+        if f.contains(&edge[0]) == f.contains(&edge[1]) {
+            return false;
+        }
+        let mut points = std::array::from_fn(|k| uv[f[k] as usize]);
+        let before = signed(points);
+        for k in 0..3 {
+            if edge.contains(&f[k]) {
+                points[k] = next;
+            }
+        }
+        before.abs() > 1e-12 && signed(points) / before < 0.1
+    })
+}
+
+fn compact_attributes<const N: usize>(texcoords: &mut Vec<[f32; N]>, deleted: &[bool]) {
     let mut remap = vec![u32::MAX; deleted.len()];
     let mut compact = Vec::new();
     for (i, &is_deleted) in deleted.iter().enumerate() {
@@ -699,6 +797,28 @@ mod tests {
         let result = simplify_mesh_qem(&mesh, before / 10).unwrap();
         assert!(result.triangles_after <= before / 10 + 2);
         assert!(result.max_error >= 0.0);
+    }
+
+    #[test]
+    fn textured_boundaries_survive_aggressive_decimation() {
+        let mut mesh = grid_mesh(5);
+        mesh.texcoords = Some(
+            mesh.positions
+                .chunks_exact(3)
+                .flat_map(|p| [p[0] / 4., p[1] / 4.])
+                .collect(),
+        );
+        let result = simplify_mesh_qem(&mesh, 2).unwrap();
+        for p in mesh
+            .positions
+            .chunks_exact(3)
+            .filter(|p| p[0] == 0. || p[0] == 4. || p[1] == 0. || p[1] == 4.)
+        {
+            assert!(result.mesh.positions.chunks_exact(3).any(|v| v == p));
+        }
+        let uv = [[0., 0.], [1., 0.], [0., 1.]];
+        assert!(folds_uv(&[0, 1, 2], &uv, [0, 3], [1., 1.]));
+        assert!(!folds_uv(&[0, 1, 2], &uv, [0, 3], [0.1, 0.1]));
     }
 
     #[test]

@@ -134,6 +134,7 @@ const visible = core.getVisibleTiles(
 |----------|-------------|
 | `parseLasHeader(bytes)` | Parse LAS header |
 | `parseLasPoints(bytes)` | Parse all points |
+| `parseLasPointsLocal(bytes)` | Uncompressed LAS formats 0–3. Return Float64 origin and Float32 local XYZ offsets. |
 | `parseLasPointsWithProgress(bytes, cb)` | Parse with progress |
 | `parsePointCloudAuto(bytes)` | Auto-detect format (LAZ/COPC only with `laz-support` build) |
 | `decimateVoxelGrid(pos, col, size)` | Voxel decimation |
@@ -237,3 +238,54 @@ Build the Node.js WASM package: `npm run build:wasm:node` (outputs to `npm/pkg-n
 ## 📄 License
 
 MIT © 2026 Zhiqi Weilai
+
+### Large coordinates and textured simplification
+
+For rendering LAS with large projected coordinates, use the local frame and keep
+its origin with the mesh. The first point defines the origin. Add it back in
+double precision for world coordinates. Rounding depends on distance from that
+origin, so partition very wide areas before rendering. The legacy
+`parseLasPoints` API still returns absolute Float32 positions.
+
+```js
+const cloud = core.parseLasPointsLocal(bytes)
+try {
+  const origin = cloud.origin
+  const xyz = cloud.positions
+  const world = Float64Array.from(xyz, (v, i) => origin[i % 3] + v)
+} finally {
+  cloud.free()
+}
+```
+
+For a static GLB containing one triangle primitive, the WASM workflow
+`parseGlb → simplifyMeshQem → result.mesh.toGlb()` carries embedded textures,
+material references, Float32 TEXCOORD_0 and normals. QEM interpolates vertex
+attributes and does not recompress images. Materials on multi-primitive,
+animated, skinned or morph-target models and external image files are outside
+this workflow. Tangents are not exported. A renderer may regenerate them for
+normal mapping. The Rust geometry-only MeshChunk contains no image resources.
+
+### Browser GLB optimization
+
+After WASM initialization, run this in a dedicated worker with OffscreenCanvas
+and createImageBitmap. Inputs and outputs are Uint8Array objects.
+
+```js
+const result = await core.optimizeGlb(bytes, { maxTextureSize: 1024 })
+console.log(result.bytes.byteLength, result.resized)
+```
+
+The default ratio of 1 preserves geometry. Set `ratio: 0.6` to request 60% of
+triangles per primitive. Boundary and UV protection may retain more. Compare
+the render before distributing a simplified asset. The returned
+`removedTangents` counts primitives whose tangent attributes need regeneration.
+Embedded JPEG and PNG textures keep their format. JPEG quality defaults to 0.9.
+Downsizing normal or packed data maps can change shading.
+
+This separate SDK path preserves material assignments across primitives and
+meshes, shared nodes and node transform animation. It requires one embedded
+buffer, triangle primitives and dense accessors. Skins, morph targets, external
+images and extensions are unsupported. QEM requires float POSITION and accepts
+float NORMAL and TEXCOORD_0. AbortSignal is checked between operations, not
+inside a running WASM call. The full input and output must fit in memory.

@@ -101,6 +101,8 @@ export {
   parseLasHeaderOnly,
   LasHeaderInfo,
   parseLasPoints,
+  parseLasPointsLocal,
+  LocalLasCloud,
   LasPointCloud,
   parseLasPointsWithProgress,
   parseLasPointAt,
@@ -163,6 +165,7 @@ export {
   GltfBuilder,
   pointCloudToGlb,
   terrainToGlb,
+  terrainMetricSpan,
   meshToGlb,
   // ── GeoTIFF / Terrain ──────────────────────────────────────
   parseGeotiff,
@@ -343,3 +346,4 @@ export {
   type DracoTileResult,
   type TilesetLike,
 } from "./draco.js";
+export { optimizeGlb, type OptimizeGlbOptions } from './optimize.js';

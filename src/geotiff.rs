@@ -531,12 +531,16 @@ fn parse_geotiff_impl(bytes: &[u8]) -> Result<GeotiffInfo, String> {
     let mut tile_length: u32 = 0;
     let mut tile_offsets: Vec<u64> = Vec::new();
     let mut tile_byte_counts: Vec<u64> = Vec::new();
+    let (mut scale, mut tie, mut matrix) = (vec![], vec![], vec![]);
     let mut geo_key_dir_data: Option<Vec<u16>> = None;
     let mut geo_double_params: Vec<f64> = Vec::new();
     let mut geo_ascii_params: String = String::new();
 
     for entry in &entries {
         match entry.tag_id {
+            33550 => scale = read_tag_values_f64(bytes, entry, byte_order)?,
+            33922 => tie = read_tag_values_f64(bytes, entry, byte_order)?,
+            34264 => matrix = read_tag_values_f64(bytes, entry, byte_order)?,
             tag::IMAGE_WIDTH => image_width = read_tag_value_u32(bytes, entry, byte_order)?,
             tag::IMAGE_LENGTH => image_length = read_tag_value_u32(bytes, entry, byte_order)?,
             tag::BITS_PER_SAMPLE => bits_per_sample = read_tag_value_u16(bytes, entry, byte_order)?,
@@ -609,7 +613,11 @@ fn parse_geotiff_impl(bytes: &[u8]) -> Result<GeotiffInfo, String> {
     };
 
     // 6. Compute bounds from GeoKeys + image dimensions
-    let bounds = compute_bounds(&inner);
+    let point = inner
+        .geo_keys
+        .iter()
+        .any(|(k, _, _, v)| *k == 1025 && matches!(v, StringOrShort::Short(2)));
+    let bounds = compute_bounds(image_width, image_length, point, &scale, &tie, &matrix)?;
 
     Ok(GeotiffInfo {
         inner,
@@ -705,6 +713,9 @@ fn read_tag_value_u16(bytes: &[u8], entry: &IfdEntry, order: ByteOrder) -> Resul
 
 /// Read a single u32 value from a tag entry.
 fn read_tag_value_u32(bytes: &[u8], entry: &IfdEntry, order: ByteOrder) -> Result<u32, String> {
+    if entry.field_type == field_type::SHORT {
+        return read_tag_value_u16(bytes, entry, order).map(u32::from);
+    }
     let type_size = field_type_size(entry.field_type);
     if type_size == 0 {
         return Err(format!("unknown field type {}", entry.field_type));
@@ -727,6 +738,10 @@ fn read_tag_values_u32(
     entry: &IfdEntry,
     order: ByteOrder,
 ) -> Result<Vec<u32>, String> {
+    if entry.field_type == field_type::SHORT {
+        return read_tag_values_u16(bytes, entry, order)
+            .map(|v| v.into_iter().map(u32::from).collect());
+    }
     let type_size = field_type_size(entry.field_type);
     if type_size == 0 {
         return Err(format!("unknown field type {}", entry.field_type));
@@ -1072,12 +1087,7 @@ fn decode_strip_f32(info: &GeotiffInternal, bytes: &[u8]) -> Result<Vec<f32>, St
 
         for i in 0..pixels_this_strip {
             let off = i * 4;
-            let val = f32::from_le_bytes([
-                decompressed[off],
-                decompressed[off + 1],
-                decompressed[off + 2],
-                decompressed[off + 3],
-            ]);
+            let val = read_f32(&decompressed, off, info.byte_order)?;
             elevations.push(val);
         }
     }
@@ -1113,7 +1123,7 @@ fn decode_strip_i16_to_f32(info: &GeotiffInternal, bytes: &[u8]) -> Result<Vec<f
 
         for i in 0..pixels_this_strip {
             let off = i * 2;
-            let val = i16::from_le_bytes([decompressed[off], decompressed[off + 1]]);
+            let val = read_u16(&decompressed, off, info.byte_order)? as i16;
             elevations.push(val as f32);
         }
     }
@@ -1150,7 +1160,7 @@ fn decode_strip_u16_to_f32(info: &GeotiffInternal, bytes: &[u8]) -> Result<Vec<f
 
         for i in 0..pixels_this_strip {
             let off = i * 2;
-            let val = u16::from_le_bytes([decompressed[off], decompressed[off + 1]]);
+            let val = read_u16(&decompressed, off, info.byte_order)?;
             elevations.push(val as f32);
         }
     }
@@ -1259,20 +1269,11 @@ fn decode_tiled_data(info: &GeotiffInternal, bytes: &[u8]) -> Result<Vec<f32>, S
                     let byte_off = pix_idx * bytes_per_pixel;
                     if byte_off + bytes_per_pixel <= decompressed.len() {
                         let val = match info.bits_per_sample {
-                            32 => f32::from_le_bytes([
-                                decompressed[byte_off],
-                                decompressed[byte_off + 1],
-                                decompressed[byte_off + 2],
-                                decompressed[byte_off + 3],
-                            ]),
-                            16 if info.sample_format == 2 => i16::from_le_bytes([
-                                decompressed[byte_off],
-                                decompressed[byte_off + 1],
-                            ]) as f32,
-                            16 => u16::from_le_bytes([
-                                decompressed[byte_off],
-                                decompressed[byte_off + 1],
-                            ]) as f32,
+                            32 => read_f32(&decompressed, byte_off, info.byte_order)?,
+                            16 if info.sample_format == 2 => {
+                                read_u16(&decompressed, byte_off, info.byte_order)? as i16 as f32
+                            }
+                            16 => read_u16(&decompressed, byte_off, info.byte_order)? as f32,
                             8 => decompressed[byte_off] as f32,
                             _ => 0.0,
                         };
@@ -1380,21 +1381,60 @@ impl GeotiffInternal {
 
 /// Compute geographic bounds from GeoTIFF metadata.
 /// Falls back to [0, 0, 1, 1] when no tie points or GeoTransform are available.
-fn compute_bounds(_info: &GeotiffInternal) -> [f64; 4] {
-    // Try to extract bounds from GeoDoubleParams (ModelTiepointTag + ModelPixelScaleTag)
-    // For simplicity, we check if there's a GeoTransform-like setup in the GeoDoubleParams.
-    // In a real GeoTIFF, bounds come from ModelTiepointTag (33922) and ModelPixelScaleTag (33550).
-    // These are standard TIFF tags, not GeoKeys, but commonly present in GeoTIFF files.
-
-    // If we had ModelTiepointTag + ModelPixelScaleTag, we'd compute:
-    // origin_lon = tiepoint[3] - (tiepoint[0] * scale[0])  // upper-left
-    // origin_lat = tiepoint[4] + (tiepoint[1] * scale[1])
-    // max_lon = origin_lon + width * scale[0]
-    // max_lat = origin_lat + height * scale[1]
-
-    // For now, return a placeholder. Real GeoTIFFs would use the metadata.
-    // This will be improved as we parse additional TIFF tags.
-    [0.0, 0.0, 1.0, 1.0]
+fn compute_bounds(
+    w: u32,
+    h: u32,
+    point: bool,
+    scale: &[f64],
+    tie: &[f64],
+    matrix: &[f64],
+) -> Result<[f64; 4], String> {
+    let (a, b, c, d, e, f) = if !matrix.is_empty() {
+        if matrix.len() != 16 {
+            return Err("Invalid ModelTransformation".into());
+        }
+        (
+            matrix[0], matrix[1], matrix[3], matrix[4], matrix[5], matrix[7],
+        )
+    } else if scale.is_empty() && tie.is_empty() {
+        // Preserve legacy normalized bounds only for rasters without georeferencing.
+        return Ok([0., 0., 1., 1.]);
+    } else {
+        if scale.len() < 2 || tie.len() < 6 {
+            return Err("Incomplete GeoTIFF georeferencing".into());
+        }
+        (
+            scale[0],
+            0.,
+            tie[3] - tie[0] * scale[0],
+            0.,
+            -scale[1],
+            tie[4] + tie[1] * scale[1],
+        )
+    };
+    let start = if point { -0.5 } else { 0. };
+    let mut bounds = [
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    ];
+    for i in [start, start + w as f64] {
+        for j in [start, start + h as f64] {
+            let x = a * i + b * j + c;
+            let y = d * i + e * j + f;
+            if !x.is_finite() || !y.is_finite() {
+                return Err("Invalid GeoTIFF transform".into());
+            }
+            bounds = [
+                bounds[0].min(x),
+                bounds[1].min(y),
+                bounds[2].max(x),
+                bounds[3].max(y),
+            ];
+        }
+    }
+    Ok(bounds)
 }
 
 // ===========================================================================
@@ -2371,6 +2411,27 @@ mod tests {
     // -------------------------------------------------------------------------
 
     #[test]
+    fn model_bounds_with_offsets_and_rotation() {
+        let tie = [2., 3., 0., 100., 200., 0.];
+        let scale = [2., 4., 0.];
+        assert_eq!(
+            compute_bounds(3, 4, false, &scale, &tie, &[]).unwrap(),
+            [96., 196., 102., 212.]
+        );
+        assert_eq!(
+            compute_bounds(3, 4, true, &scale, &tie, &[]).unwrap(),
+            [95., 198., 101., 214.]
+        );
+        let m = [
+            0., -1., 0., 10., 1., 0., 0., 20., 0., 0., 1., 0., 0., 0., 0., 1.,
+        ];
+        assert_eq!(
+            compute_bounds(3, 4, false, &[], &[], &m).unwrap(),
+            [6., 20., 10., 23.]
+        );
+    }
+
+    #[test]
     fn test_parse_minimal_tiff_f32() {
         let values = vec![10.0f32, 20.0, 30.0, 40.0];
         let tiff = build_minimal_tiff_f32(2, 2, &values);
@@ -2474,6 +2535,40 @@ mod tests {
         assert_eq!(info.inner.sample_format, 2);
         assert_eq!(info.elevations[0], -10.0);
         assert_eq!(info.elevations[3], 32767.0);
+    }
+
+    #[test]
+    fn big_endian_georeferenced_strip() {
+        let mut buf = b"MM\x00*\x00\x00\x00\x08".to_vec();
+        let tags: [(u16, u16, u32, u32); 10] = [
+            (256, 3, 1, 2 << 16),
+            (257, 3, 1, 1 << 16),
+            (258, 3, 1, 32 << 16),
+            (259, 3, 1, 1 << 16),
+            (273, 4, 1, 206),
+            (278, 4, 1, 1),
+            (279, 4, 1, 8),
+            (339, 3, 1, 3 << 16),
+            (33550, 12, 3, 134),
+            (33922, 12, 6, 158),
+        ];
+        buf.extend(10u16.to_be_bytes());
+        for (tag, kind, count, value) in tags {
+            buf.extend(tag.to_be_bytes());
+            buf.extend(kind.to_be_bytes());
+            buf.extend(count.to_be_bytes());
+            buf.extend(value.to_be_bytes());
+        }
+        buf.extend(0u32.to_be_bytes());
+        for x in [2f64, 4., 0., 0., 0., 0., 10., 30., 0.] {
+            buf.extend(x.to_be_bytes());
+        }
+        for z in [294f32, -3.5] {
+            buf.extend(z.to_be_bytes());
+        }
+        let parsed = parse_geotiff_impl(&buf).unwrap();
+        assert_eq!(parsed.bounds, [10., 26., 14., 30.]);
+        assert_eq!(parsed.elevations, [294., -3.5]);
     }
 
     #[test]

@@ -641,12 +641,16 @@ impl SpatialChunk {
 /// WASM-visible mesh chunk from Spatial IR.
 #[wasm_bindgen]
 pub struct WasmMeshChunk {
+    pub(crate) appearance: Option<std::rc::Rc<crate::gltf_reader::Appearance>>,
     inner: MeshChunk,
 }
 
 impl WasmMeshChunk {
     pub(crate) fn from_chunk(chunk: MeshChunk) -> Self {
-        Self { inner: chunk }
+        Self {
+            inner: chunk,
+            appearance: None,
+        }
     }
 
     pub fn inner(&self) -> &MeshChunk {
@@ -727,7 +731,7 @@ impl WasmMeshChunk {
     /// Export as GLB bytes.
     #[wasm_bindgen(js_name = "toGlb")]
     pub fn to_glb(&self) -> js_sys::Uint8Array {
-        let bytes = self.inner.to_glb_bytes();
+        let bytes = crate::gltf_reader::export_mesh(&self.inner, self.appearance.as_deref());
         let arr = js_sys::Uint8Array::new_with_length(bytes.len() as u32);
         arr.copy_from(&bytes);
         arr

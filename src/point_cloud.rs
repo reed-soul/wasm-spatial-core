@@ -295,6 +295,56 @@ fn laz_points_capacity(declared: u32) -> Result<usize, String> {
 }
 
 pub fn parse_las_points_core(bytes: &[u8]) -> Result<LasPointCloud, String> {
+    parse_las_frame(bytes, None)
+}
+
+/// Render in a local frame. Add origin in Float64 to reconstruct world coordinates.
+#[wasm_bindgen]
+pub struct LocalLasCloud {
+    origin: [f64; 3],
+    cloud: LasPointCloud,
+}
+
+#[wasm_bindgen]
+impl LocalLasCloud {
+    #[wasm_bindgen(getter)]
+    pub fn origin(&self) -> js_sys::Float64Array {
+        js_sys::Float64Array::from(&self.origin[..])
+    }
+    #[wasm_bindgen(getter)]
+    pub fn positions(&self) -> js_sys::Float32Array {
+        self.cloud.positions()
+    }
+    #[wasm_bindgen(getter)]
+    pub fn colors(&self) -> Option<js_sys::Uint8Array> {
+        self.cloud.colors()
+    }
+    #[wasm_bindgen(getter, js_name = "pointCount")]
+    pub fn point_count(&self) -> u32 {
+        self.cloud.point_count
+    }
+}
+
+#[wasm_bindgen(js_name = "parseLasPointsLocal")]
+pub fn parse_las_points_local(bytes: &[u8]) -> Result<LocalLasCloud, SpatialErrorDetail> {
+    if bytes.len() > DEFAULT_MAX_INPUT_SIZE {
+        return Err(SpatialError::InputTooLarge.with_detail("LAS input too large"));
+    }
+    if bytes.get(104).is_some_and(|f| *f > 3) {
+        return Err(
+            SpatialError::InvalidInput.with_detail("Local LAS requires uncompressed format 0–3")
+        );
+    }
+    let mut origin = [0.; 3];
+    let cloud =
+        parse_las_frame(bytes, Some(&mut origin)).map_err(SpatialError::point_cloud_error)?;
+    Ok(LocalLasCloud { origin, cloud })
+}
+
+fn parse_las_frame(
+    bytes: &[u8],
+    mut local: Option<&mut [f64; 3]>,
+) -> Result<LasPointCloud, String> {
     if bytes.len() < 230 {
         return Err("LAS data too short for point parsing (need at least 230 bytes)".to_string());
     }
@@ -323,7 +373,8 @@ pub fn parse_las_points_core(bytes: &[u8]) -> Result<LasPointCloud, String> {
 
     // Format 0: 20 bytes, Format 2: 26 bytes (with RGB)
     let has_color = point_format == 2 || point_format == 3;
-    let expected_record_len = if has_color { 26 } else { 20 };
+    let rgb = if point_format == 3 { 28 } else { 20 };
+    let expected_record_len = if has_color { rgb + 6 } else { 20 };
 
     if point_record_len < expected_record_len {
         return Err(format!(
@@ -352,17 +403,23 @@ pub fn parse_las_points_core(bytes: &[u8]) -> Result<LasPointCloud, String> {
         let raw_y = read_i32_le(bytes, base + 4) as f64;
         let raw_z = read_i32_le(bytes, base + 8) as f64;
 
-        positions.push((raw_x * x_scale + x_offset) as f32);
-        positions.push((raw_y * y_scale + y_offset) as f32);
-        positions.push((raw_z * z_scale + z_offset) as f32);
-
-        if has_color {
-            if let Some(ref mut c) = colors {
-                // RGB channels are u16 little-endian starting at byte 20;
-                // the 8-bit value is the high byte of each channel.
-                c.push(bytes[base + 21]);
-                c.push(bytes[base + 23]);
-                c.push(bytes[base + 25]);
+        let mut xyz = [
+            raw_x * x_scale + x_offset,
+            raw_y * y_scale + y_offset,
+            raw_z * z_scale + z_offset,
+        ];
+        if let Some(origin) = local.as_deref_mut() {
+            if i == 0 {
+                *origin = xyz;
+            }
+            for k in 0..3 {
+                xyz[k] -= origin[k];
+            }
+        }
+        positions.extend(xyz.map(|v| v as f32));
+        if let Some(c) = colors.as_mut() {
+            for k in [1, 3, 5] {
+                c.push(bytes[base + rgb + k]);
             }
         }
     }
@@ -3398,6 +3455,16 @@ pub(crate) mod tests {
     }
 
     // ── LAS point parsing tests ─────────────────────────────────────
+
+    #[test]
+    fn local_las_retains_centimeter_separation() {
+        let mut b = build_test_las_blob(&[(0., 0., 0.), (1., 0., 0.)], false);
+        b[131..139].copy_from_slice(&0.01f64.to_le_bytes());
+        b[155..163].copy_from_slice(&637178.0f64.to_le_bytes());
+        let a = parse_las_points_local(&b).unwrap();
+        assert_eq!(a.origin[0], 637178.);
+        assert!((a.origin[0] + a.cloud.positions[3] as f64 - 637178.01).abs() < 1e-7);
+    }
 
     #[test]
     fn test_parse_las_points_format0() {

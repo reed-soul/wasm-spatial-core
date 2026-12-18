@@ -114,7 +114,7 @@ fn test_pnts_single_point() {
     assert_eq!(&tile[0..4], b"pnts");
     let (header, _) = parse_pnts_header(&tile).unwrap();
     assert_eq!(header.version, 1);
-    assert_eq!(header.feature_table_binary_byte_length, 12);
+    assert_eq!(header.feature_table_binary_byte_length, 16);
 }
 
 #[test]
@@ -124,7 +124,7 @@ fn test_pnts_single_point_with_color() {
     let colors = vec![255u8, 128, 64];
     let tile = encode_pnts_tile(&positions, [0.0; 3], Some(&colors)).unwrap();
     let (header, _) = parse_pnts_header(&tile).unwrap();
-    assert_eq!(header.feature_table_binary_byte_length, 15);
+    assert_eq!(header.feature_table_binary_byte_length, 16);
 }
 
 #[test]

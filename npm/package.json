@@ -81,6 +81,8 @@
   "files": [
     "index.js",
     "index.d.ts",
+    "optimize.js",
+    "optimize.d.ts",
     "node.js",
     "node.d.ts",
     "batch.js",

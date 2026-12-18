@@ -1,7 +1,8 @@
 //! glTF / GLB reader — parse binary GLB into Spatial IR [`MeshChunk`].
 //!
 //! Mirrors the subset produced by [`crate::gltf_writer`]: TRIANGLES / POINTS
-//! primitives with POSITION, NORMAL, and UNSIGNED_INT indices.
+//! primitives with float POSITION, NORMAL and TEXCOORD_0. Static single-primitive
+//! materials and embedded images follow the WASM parse → QEM → export path.
 
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -63,6 +64,8 @@ struct GltfAccessor {
 
 #[derive(Debug, Deserialize)]
 struct GltfBufferView {
+    #[serde(rename = "byteStride")]
+    stride: Option<usize>,
     #[serde(rename = "byteOffset", default)]
     byte_offset: u32,
     #[serde(rename = "byteLength")]
@@ -98,6 +101,7 @@ pub fn parse_glb_core(bytes: &[u8]) -> Result<MeshChunk, SpatialErrorDetail> {
     }
 
     let mut merged_positions = Vec::new();
+    let mut merged_uv = Vec::new();
     let mut merged_indices = Vec::new();
     let mut merged_normals: Option<Vec<f32>> = None;
     let mut mode = MeshChunk::MODE_TRIANGLES;
@@ -137,6 +141,13 @@ pub fn parse_glb_core(bytes: &[u8]) -> Result<MeshChunk, SpatialErrorDetail> {
                 }
             }
 
+            if let Some(&idx) = primitive.attributes.get("TEXCOORD_0") {
+                let uv = read_vector(&root, chunks.bin, Some(idx), 2)?;
+                if uv.len() != new_vertex_count * 2 {
+                    return Err(SpatialError::ParseError.with_detail("UV count mismatch"));
+                }
+                merged_uv.extend(uv);
+            }
             merged_positions.extend_from_slice(&positions);
 
             match &mut merged_normals {
@@ -159,6 +170,12 @@ pub fn parse_glb_core(bytes: &[u8]) -> Result<MeshChunk, SpatialErrorDetail> {
                         "GLB index count {total_indices} exceeds limit of {MAX_MESH_INDICES}"
                     )));
                 }
+                if indices
+                    .iter()
+                    .any(|&index| index as usize >= new_vertex_count)
+                {
+                    return Err(SpatialError::ParseError.with_detail("vertex index out of range"));
+                }
                 merged_indices.extend(indices.into_iter().map(|i| i + vertex_offset));
             } else if prim_mode == MeshChunk::MODE_TRIANGLES {
                 let vertex_count = positions.len() / 3;
@@ -175,8 +192,12 @@ pub fn parse_glb_core(bytes: &[u8]) -> Result<MeshChunk, SpatialErrorDetail> {
         return Err(SpatialError::ParseError.with_detail("triangle mesh has no indices"));
     }
 
+    if !merged_uv.is_empty() && merged_uv.len() / 2 != merged_positions.len() / 3 {
+        return Err(SpatialError::InvalidInput.with_detail("mixed UV coverage"));
+    }
     let aabb = Aabb::from_positions(&merged_positions);
     let byte_budget = merged_positions.len() * 4
+        + merged_uv.len() * 4
         + merged_indices.len() * 4
         + merged_normals.as_ref().map_or(0, |n| n.len() * 4);
 
@@ -188,7 +209,7 @@ pub fn parse_glb_core(bytes: &[u8]) -> Result<MeshChunk, SpatialErrorDetail> {
         positions: merged_positions,
         indices: merged_indices,
         normals: merged_normals,
-        texcoords: None,
+        texcoords: (!merged_uv.is_empty()).then_some(merged_uv),
         mode,
     })
 }
@@ -268,19 +289,28 @@ fn accessor_bytes<'a>(
         .get(buffer_view_index as usize)
         .ok_or_else(|| SpatialError::ParseError.with_detail("bufferView index out of range"))?;
 
-    let start = buffer_view.byte_offset as usize + accessor.byte_offset as usize;
-    let end = start + buffer_view.byte_length as usize;
-    if end > bin.len() {
-        return Err(SpatialError::ParseError.with_detail("bufferView extends past BIN chunk"));
-    }
-
-    Ok(&bin[start..end])
+    let offset = buffer_view.byte_offset as usize;
+    let view = bin
+        .get(offset..)
+        .and_then(|b| b.get(..buffer_view.byte_length as usize))
+        .ok_or_else(|| SpatialError::ParseError.with_detail("bufferView out of range"))?;
+    view.get(accessor.byte_offset as usize..)
+        .ok_or_else(|| SpatialError::ParseError.with_detail("accessor out of range"))
 }
 
 fn read_vec3_f32(
     root: &GltfRoot,
     bin: &[u8],
     accessor_index: Option<u32>,
+) -> Result<Vec<f32>, SpatialErrorDetail> {
+    read_vector(root, bin, accessor_index, 3)
+}
+
+fn read_vector(
+    root: &GltfRoot,
+    bin: &[u8],
+    accessor_index: Option<u32>,
+    size: usize,
 ) -> Result<Vec<f32>, SpatialErrorDetail> {
     let accessor_index =
         accessor_index.ok_or_else(|| SpatialError::ParseError.with_detail("missing accessor"))?;
@@ -289,16 +319,10 @@ fn read_vec3_f32(
         .get(accessor_index as usize)
         .ok_or_else(|| SpatialError::ParseError.with_detail("accessor index out of range"))?;
 
-    if accessor.accessor_type != "VEC3" {
-        return Err(SpatialError::ParseError.with_detail(format!(
-            "expected VEC3 accessor, got {}",
-            accessor.accessor_type
-        )));
+    if accessor.accessor_type != format!("VEC{size}") || accessor.component_type != COMPONENT_FLOAT
+    {
+        return Err(SpatialError::ParseError.with_detail(format!("expected FLOAT VEC{size}")));
     }
-    if accessor.component_type != COMPONENT_FLOAT {
-        return Err(SpatialError::ParseError.with_detail("POSITION/NORMAL must be FLOAT (5126)"));
-    }
-
     let count = accessor.count as usize;
     if count > MAX_MESH_VERTICES {
         return Err(SpatialError::InputTooLarge.with_detail(format!(
@@ -307,38 +331,24 @@ fn read_vec3_f32(
     }
 
     let raw = accessor_bytes(root, bin, accessor_index)?;
-    let expected = count
-        .checked_mul(12)
-        .ok_or_else(|| SpatialError::ParseError.with_detail("accessor byte size overflow"))?;
-    if raw.len() < expected {
-        return Err(SpatialError::ParseError.with_detail("accessor data too short"));
+    let width = size * 4;
+    let stride = root.buffer_views[accessor.buffer_view.unwrap() as usize]
+        .stride
+        .unwrap_or(width);
+    if stride < width
+        || stride > 252
+        || !stride.is_multiple_of(4)
+        || count > 0 && (raw.len() < width || count - 1 > (raw.len() - width) / stride)
+    {
+        return Err(SpatialError::ParseError.with_detail("invalid vector accessor layout"));
     }
-
-    let mut out = Vec::with_capacity(
-        count
-            .checked_mul(3)
-            .ok_or_else(|| SpatialError::ParseError.with_detail("accessor capacity overflow"))?,
-    );
-    for i in 0..count {
-        let base = i * 12;
-        out.push(f32::from_le_bytes([
-            raw[base],
-            raw[base + 1],
-            raw[base + 2],
-            raw[base + 3],
-        ]));
-        out.push(f32::from_le_bytes([
-            raw[base + 4],
-            raw[base + 5],
-            raw[base + 6],
-            raw[base + 7],
-        ]));
-        out.push(f32::from_le_bytes([
-            raw[base + 8],
-            raw[base + 9],
-            raw[base + 10],
-            raw[base + 11],
-        ]));
+    let mut out = Vec::with_capacity(count * size);
+    for row in raw.chunks(stride).take(count) {
+        out.extend(
+            row[..width]
+                .chunks_exact(4)
+                .map(|x| f32::from_le_bytes(x.try_into().unwrap())),
+        );
     }
     Ok(out)
 }
@@ -402,13 +412,162 @@ fn read_indices(
 // WASM API
 // ===========================================================================
 
+/// Static single-primitive appearance shared by successive WASM edits.
+/// Keep only embedded image bytes, never the original vertex/index buffers.
+pub(crate) struct Appearance {
+    metadata: serde_json::Value,
+    material: usize,
+    images: Vec<Vec<u8>>,
+}
+
+fn read_appearance(bytes: &[u8]) -> Result<Option<Appearance>, SpatialErrorDetail> {
+    let chunks = split_glb(bytes)?;
+    let root: serde_json::Value = serde_json::from_slice(chunks.json)
+        .map_err(|e| SpatialError::ParseError.with_detail(e.to_string()))?;
+    let Some(materials) = root["materials"].as_array() else {
+        return Ok(None);
+    };
+    let invalid = |msg: &str| SpatialError::InvalidInput.with_detail(msg);
+    let meshes = root["meshes"]
+        .as_array()
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| invalid("missing mesh"))?;
+    let prim = &meshes[0]["primitives"][0];
+    if meshes.len() != 1
+        || meshes[0]["primitives"]
+            .as_array()
+            .is_none_or(|p| p.len() != 1)
+        || !root["skins"].is_null()
+        || !root["animations"].is_null()
+        || !prim["targets"].is_null()
+    {
+        return Err(invalid(
+            "material preservation requires a static, single-primitive GLB",
+        ));
+    }
+    let Some(index) = prim["material"].as_u64() else {
+        return Ok(None);
+    };
+    if index >= materials.len() as u64 {
+        return Err(invalid("invalid material index"));
+    }
+    if prim["attributes"].as_object().is_some_and(|a| {
+        a.keys()
+            .any(|k| k.starts_with("TEXCOORD_") && k != "TEXCOORD_0")
+    }) {
+        return Err(invalid("only TEXCOORD_0 is supported for material export"));
+    }
+    let mut metadata = serde_json::json!({});
+    for key in [
+        "materials",
+        "textures",
+        "samplers",
+        "images",
+        "nodes",
+        "scenes",
+        "scene",
+    ] {
+        if !root[key].is_null() {
+            metadata[key] = root[key].clone();
+        }
+    }
+    let mut images = vec![];
+    let mut remaining = chunks.bin.len();
+    if let Some(list) = metadata["images"].as_array() {
+        for image in list {
+            let Some(view) = image["bufferView"].as_u64() else {
+                if image["uri"]
+                    .as_str()
+                    .is_some_and(|u| u.starts_with("data:"))
+                {
+                    continue;
+                }
+                return Err(invalid("GLB requires embedded textures"));
+            };
+            let entry = &root["bufferViews"]
+                [usize::try_from(view).map_err(|_| invalid("image view overflow"))?];
+            let start = usize::try_from(entry["byteOffset"].as_u64().unwrap_or(0))
+                .map_err(|_| invalid("image offset overflow"))?;
+            let len = usize::try_from(
+                entry["byteLength"]
+                    .as_u64()
+                    .ok_or_else(|| invalid("missing image length"))?,
+            )
+            .map_err(|_| invalid("image length overflow"))?;
+            remaining = remaining
+                .checked_sub(len)
+                .ok_or_else(|| invalid("image budget exceeded"))?;
+            let data = chunks
+                .bin
+                .get(start..)
+                .and_then(|v| v.get(..len))
+                .ok_or_else(|| invalid("image outside BIN"))?;
+            images.push(data.to_vec());
+        }
+    }
+    Ok(Some(Appearance {
+        metadata,
+        material: index as usize,
+        images,
+    }))
+}
+
+pub(crate) fn export_mesh(mesh: &MeshChunk, appearance: Option<&Appearance>) -> Vec<u8> {
+    use serde_json::json;
+    let base = mesh.to_glb_bytes();
+    if mesh.texcoords.is_none() && appearance.is_none() {
+        return base;
+    }
+    let chunks = split_glb(&base).expect("internal GLB");
+    let mut doc: serde_json::Value = serde_json::from_slice(chunks.json).expect("internal JSON");
+    let mut bin = chunks.bin.to_vec();
+    drop(base);
+    if let Some(uv) = &mesh.texcoords {
+        let views = doc["bufferViews"].as_array_mut().unwrap();
+        let view = views.len();
+        views.push(
+            json!({"buffer":0,"byteOffset":bin.len(),"byteLength":uv.len()*4,"target":34962}),
+        );
+        bin.extend(uv.iter().flat_map(|x| x.to_le_bytes()));
+        let accessors = doc["accessors"].as_array_mut().unwrap();
+        let index = accessors.len();
+        accessors
+            .push(json!({"bufferView":view,"componentType":5126,"count":uv.len()/2,"type":"VEC2"}));
+        doc["meshes"][0]["primitives"][0]["attributes"]["TEXCOORD_0"] = json!(index);
+    }
+    if let Some(a) = appearance {
+        let mut meta = a.metadata.clone();
+        doc["meshes"][0]["primitives"][0]["material"] = json!(a.material);
+        if let Some(images) = meta["images"].as_array_mut() {
+            let views = doc["bufferViews"].as_array_mut().unwrap();
+            for (image, data) in images
+                .iter_mut()
+                .filter(|im| im.get("bufferView").is_some())
+                .zip(&a.images)
+            {
+                image["bufferView"] = json!(views.len());
+                views.push(json!({"buffer":0,"byteOffset":bin.len(),"byteLength":data.len()}));
+                bin.extend(data);
+                bin.resize(bin.len().next_multiple_of(4), 0);
+            }
+        }
+        doc.as_object_mut()
+            .unwrap()
+            .append(meta.as_object_mut().unwrap());
+    }
+    doc["buffers"][0]["byteLength"] = json!(bin.len());
+    let mut json = serde_json::to_vec(&doc).unwrap();
+    json.resize(json.len().next_multiple_of(4), b' ');
+    crate::gltf_writer::pack_glb(json, bin)
+}
+
 /// Parse a GLB file into a [`WasmMeshChunk`].
 #[wasm_bindgen(js_name = "parseGlb")]
 pub fn parse_glb(bytes: &[u8]) -> Result<WasmMeshChunk, JsValue> {
     validate_input_size(bytes.len(), "GLB")?;
-    parse_glb_core(bytes)
-        .map(WasmMeshChunk::from_chunk)
-        .map_err(Into::into)
+    let mut result = WasmMeshChunk::from_chunk(parse_glb_core(bytes)?);
+    result.appearance = read_appearance(bytes)?.map(std::rc::Rc::new);
+    Ok(result)
 }
 
 /// Whether mesh ingest (Spatial IR + GLB read) is available.
@@ -431,6 +590,44 @@ mod tests {
             material_index: None,
             mode: 4,
         }
+    }
+
+    #[cfg(feature = "mesh-edit")]
+    #[test]
+    fn textured_qem_roundtrip() {
+        use serde_json::json;
+        let mut mesh = crate::mesh_qem::grid_mesh(5);
+        mesh.texcoords = Some(
+            mesh.positions
+                .chunks_exact(3)
+                .flat_map(|p| [p[0] / 4., p[1] / 4.])
+                .collect(),
+        );
+        mesh.normals = Some([0., 0., 1.].repeat(25));
+        let sample = Appearance {
+            material: 0,
+            metadata: json!({
+                "materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}}],
+                "textures":[{"source":0}],"images":[{"bufferView":0,"mimeType":"image/png"}]
+            }),
+            images: vec![vec![137, 80, 78, 71, 13, 10, 26, 10]],
+        };
+        let input = export_mesh(&mesh, Some(&sample));
+        let source = parse_glb_core(&input).unwrap();
+        let appearance = read_appearance(&input).unwrap().unwrap();
+        let result = crate::mesh_qem::simplify_mesh_qem(&source, 16).unwrap();
+        assert!(result.triangles_after < result.triangles_before);
+        let output = export_mesh(&result.mesh, Some(&appearance));
+        let parsed = parse_glb_core(&output).unwrap();
+        let material = read_appearance(&output).unwrap().unwrap();
+        assert_eq!(material.images, sample.images);
+        assert_eq!(material.metadata["materials"], sample.metadata["materials"]);
+        assert_eq!(parsed.texcoords, result.mesh.texcoords);
+        assert_eq!(
+            parsed.texcoords.unwrap().len(),
+            parsed.positions.len() / 3 * 2
+        );
+        assert_eq!(parsed.normals.unwrap().len(), parsed.positions.len());
     }
 
     #[test]

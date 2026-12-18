@@ -37,7 +37,9 @@ struct GltfPrimitive {
     attributes: serde_json::Map<String, serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     indices: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     mode: Option<u32>, // 0 = POINTS, 4 = TRIANGLES, 5 = TRIANGLE_STRIP
+    #[serde(skip_serializing_if = "Option::is_none")]
     material: Option<u32>,
 }
 
@@ -53,8 +55,10 @@ struct GltfAccessor {
     #[serde(rename = "type")]
     accessor_type: String,
     #[serde(rename = "min")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     min: Option<Vec<f64>>,
     #[serde(rename = "max")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     max: Option<Vec<f64>>,
 }
 
@@ -66,6 +70,7 @@ struct GltfBufferView {
     #[serde(rename = "byteLength")]
     byte_length: u32,
     #[serde(rename = "target")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     target: Option<u32>, // 34962 = ARRAY_BUFFER, 34963 = ELEMENT_ARRAY_BUFFER
 }
 
@@ -80,13 +85,15 @@ pub(crate) struct GltfMaterial {
     #[serde(rename = "pbrMetallicRoughness")]
     pbr_metallic_roughness: GltfPbr,
     #[serde(rename = "doubleSided")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     double_sided: Option<bool>,
-    #[serde(rename = "doubleSided")]
-    #[allow(dead_code)]
+    #[serde(rename = "alphaMode")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     alpha_mode: Option<String>,
 }
 
 #[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
 struct GltfPbr {
     #[serde(rename = "baseColorFactor")]
     base_color_factor: [f32; 4],
@@ -97,6 +104,7 @@ struct GltfPbr {
 #[derive(Serialize)]
 struct GltfRoot {
     asset: GltfAsset,
+    #[serde(skip_serializing_if = "Option::is_none")]
     scene: Option<u32>,
     scenes: Vec<GltfScene>,
     nodes: Vec<GltfNode>,
@@ -283,15 +291,47 @@ pub fn point_cloud_to_glb(
     Ok(arr)
 }
 
+/// Local east/south spans in metres between outer sample centres.
+/// Use the WGS84 radii of curvature at the centre of a regional grid.
+#[wasm_bindgen(js_name = "terrainMetricSpan")]
+pub fn terrain_metric_span(
+    bounds: &[f64],
+    width: u32,
+    height: u32,
+    projected_metres: bool,
+) -> Result<Vec<f64>, String> {
+    if width < 2 || height < 2 || bounds.len() != 4 || bounds.iter().any(|v| !v.is_finite()) {
+        return Err("Invalid terrain grid".into());
+    }
+    let [west, south, east, north] = [bounds[0], bounds[1], bounds[2], bounds[3]];
+    if east <= west || north <= south {
+        return Err("Invalid bounds order".into());
+    }
+    let mut x = (east - west) / width as f64 * (width - 1) as f64;
+    let mut z = (north - south) / height as f64 * (height - 1) as f64;
+    if !projected_metres {
+        if west < -180. || east > 180. || south < -90. || north > 90. || x > 5. || z > 5. {
+            return Err("Expected regional WGS84 bounds or explicit projected metres".into());
+        }
+        let lat = ((north + south) * 0.5).to_radians();
+        let e2 = 0.0066943799901413165;
+        let q = 1. - e2 * lat.sin().powi(2);
+        x = x.to_radians() * 6378137. * lat.cos() / q.sqrt();
+        z = z.to_radians() * 6378137. * (1. - e2) / q.powf(1.5);
+    }
+    Ok(vec![x, z])
+}
+
 /// Convert a terrain heightmap directly to a GLB mesh (TRIANGLES primitive mode).
 ///
 /// Automatically generates normals from the height gradient.
 ///
 /// # Arguments
-/// - `heights`: `Float32Array` of elevation values (row-major, bottom-to-top or top-to-bottom)
+/// - `heights`: `Float32Array` of elevation values (metres, north row first, replace NoData before export)
 /// - `width`: Number of columns in the grid
 /// - `height`: Number of rows in the grid
-/// - `bounds`: `[west, south, east, north]` in geographic or projected coordinates
+/// - `bounds`: `[west, south, east, north]` outer pixel edges in WGS84 (regional grids up to 5°)
+/// - `projected_metres`: set true for projected metre bounds. Horizontal origin is the grid centre.
 ///
 /// # Returns
 /// `Uint8Array` containing the complete GLB binary.
@@ -301,15 +341,24 @@ pub fn terrain_to_glb(
     width: u32,
     height: u32,
     bounds: &js_sys::Float64Array,
-) -> js_sys::Uint8Array {
-    let mut h_buf = vec![0.0f32; heights.length() as usize];
-    heights.copy_to(&mut h_buf);
-
-    let mut b_buf = vec![0.0f64; bounds.length() as usize];
-    bounds.copy_to(&mut b_buf);
-
+    projected_metres: Option<bool>,
+) -> Result<js_sys::Uint8Array, String> {
+    if width.checked_mul(height) != Some(heights.length()) || bounds.length() != 4 {
+        return Err("Invalid terrain dimensions".into());
+    }
+    let span = terrain_metric_span(
+        &bounds.to_vec(),
+        width,
+        height,
+        projected_metres.unwrap_or(false),
+    )?;
+    let h_buf = heights.to_vec();
+    if h_buf.iter().any(|h| !h.is_finite()) {
+        return Err("Resolve missing heights before GLB export".into());
+    }
+    let (x, z) = (span[0] / 2., span[1] / 2.);
     let (positions, indices, normals) =
-        terrain_to_mesh(&h_buf, width as usize, height as usize, &b_buf);
+        terrain_to_mesh(&h_buf, width as usize, height as usize, &[-x, -z, x, z]);
 
     let mesh = MeshData {
         positions,
@@ -323,7 +372,7 @@ pub fn terrain_to_glb(
     let bytes = build_glb(&[mesh], &[]);
     let arr = js_sys::Uint8Array::new_with_length(bytes.len() as u32);
     arr.copy_from(&bytes);
-    arr
+    Ok(arr)
 }
 
 /// Convert a generic indexed mesh directly to a GLB file (TRIANGLES primitive mode).
@@ -381,6 +430,9 @@ pub fn mesh_to_glb(
 
 pub(crate) fn build_glb(meshes: &[MeshData], materials: &[GltfMaterial]) -> Vec<u8> {
     let (json_bytes, bin_bytes) = build_glb_parts(meshes, materials);
+    pack_glb(json_bytes, bin_bytes)
+}
+pub(crate) fn pack_glb(json_bytes: Vec<u8>, bin_bytes: Vec<u8>) -> Vec<u8> {
     let total_length = 12 + 8 + json_bytes.len() + 8 + bin_bytes.len();
 
     let mut glb = Vec::with_capacity(total_length);
@@ -663,10 +715,15 @@ fn terrain_to_mesh(
             let gx = h_right - h_left;
             let gz = h_up - h_down;
 
-            let nx = -gx;
-            let scale = (dx * dy * (width as f64) * (height as f64)).max(1.0) as f32;
-            let ny = 2.0 * scale;
-            let nz = -gz;
+            let nx = -gx / (dx as f32 * if col == 0 || col + 1 == width { 1. } else { 2. });
+            let nz = -gz
+                / (dy as f32
+                    * if row == 0 || row + 1 == height {
+                        1.
+                    } else {
+                        2.
+                    });
+            let ny = 1.;
 
             let len = (nx * nx + ny * ny + nz * nz).sqrt();
             if len > 1e-10 {
@@ -941,6 +998,29 @@ mod tests {
     // -------------------------------------------------------------------------
 
     #[test]
+    fn dem_pixel_centres_in_metres() {
+        let span = terrain_metric_span(
+            &[
+                -80. - 1. / 240.,
+                43. - 1. / 240.,
+                -79. + 1. / 240.,
+                44. + 1. / 240.,
+            ],
+            121,
+            121,
+            false,
+        )
+        .unwrap();
+        assert!((span[0] - 80859.).abs() < 30.);
+        assert!((span[1] - 111078.).abs() < 30.);
+        assert_eq!(
+            terrain_metric_span(&[300000., 400000., 300030., 400020.], 3, 2, true).unwrap(),
+            vec![20., 10.]
+        );
+        assert!(terrain_metric_span(&[300000., 400000., 300030., 400020.], 3, 2, false).is_err());
+    }
+
+    #[test]
     fn test_terrain_to_mesh() {
         let heights = vec![
             0.0f32, 1.0, 2.0, 3.0, 4.0, 5.0, // 3x2 grid
@@ -1008,6 +1088,24 @@ mod tests {
     // -------------------------------------------------------------------------
 
     #[test]
+    fn material_properties_use_distinct_gltf_keys() {
+        let doc = serde_json::to_value(GltfMaterial {
+            pbr_metallic_roughness: GltfPbr {
+                base_color_factor: [1.; 4],
+                metallic_factor: 0.,
+                roughness_factor: 1.,
+            },
+            double_sided: Some(true),
+            alpha_mode: Some("BLEND".into()),
+        })
+        .unwrap();
+        assert_eq!(doc["doubleSided"], true);
+        assert_eq!(doc["alphaMode"], "BLEND");
+        assert_eq!(doc["pbrMetallicRoughness"]["metallicFactor"], 0.);
+        assert_eq!(doc["pbrMetallicRoughness"]["roughnessFactor"], 1.);
+    }
+
+    #[test]
     fn test_mesh_to_glb() {
         let mesh = MeshData {
             positions: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.5, 1.0, 0.0],
@@ -1033,6 +1131,13 @@ mod tests {
             }],
             &[],
         );
+        let doc: serde_json::Value = serde_json::from_slice(&json_bytes).unwrap();
+        assert!(doc["meshes"][0]["primitives"][0].get("material").is_none());
+        for accessor in doc["accessors"].as_array().unwrap() {
+            for key in ["min", "max"] {
+                assert!(accessor.get(key).is_none_or(|v| v.is_array()));
+            }
+        }
         let json = String::from_utf8_lossy(&json_bytes);
         assert!(json.contains("NORMAL"));
         assert!(json.contains("POSITION"));

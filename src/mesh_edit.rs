@@ -307,6 +307,7 @@ pub fn clip_and_cap_mesh_js(
 /// WASM-visible QEM simplification result.
 #[wasm_bindgen]
 pub struct WasmQemResult {
+    appearance: Option<std::rc::Rc<crate::gltf_reader::Appearance>>,
     mesh: MeshChunk,
     max_error: f64,
     triangles_before: usize,
@@ -317,7 +318,9 @@ pub struct WasmQemResult {
 impl WasmQemResult {
     #[wasm_bindgen(getter)]
     pub fn mesh(&self) -> WasmMeshChunk {
-        WasmMeshChunk::from_chunk(self.mesh.clone())
+        let mut out = WasmMeshChunk::from_chunk(self.mesh.clone());
+        out.appearance = self.appearance.clone();
+        out
     }
 
     #[wasm_bindgen(getter, js_name = "maxError")]
@@ -355,6 +358,7 @@ pub fn simplify_mesh_qem_js(
     )
     .map_err(JsValue::from)?;
     Ok(WasmQemResult {
+        appearance: mesh.appearance.clone(),
         mesh: result.mesh,
         max_error: result.max_error,
         triangles_before: result.triangles_before,

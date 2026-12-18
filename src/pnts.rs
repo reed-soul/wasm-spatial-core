@@ -51,22 +51,12 @@ pub fn encode_pnts_tile(
     let color_bytes = if has_colors { num_points * 3 } else { 0 }; // Uint8
 
     // Feature Table Binary body.
-    let feature_binary_len = position_bytes + color_bytes;
+    let feature_binary_len = (position_bytes + color_bytes).next_multiple_of(8);
 
     // Feature Table JSON.
-    let ft_json = if has_colors {
-        format!(
-            r#"{{"POSITION":{{"byteOffset":0}},"RGB":{{"byteOffset":{}}}}}"#,
-            position_bytes
-        )
-    } else {
-        r#"{"POSITION":{"byteOffset":0}}"#.to_string()
-    };
-    let ft_json_padded = pad_to_4(&ft_json);
+    let ft_json_padded = feature_table(num_points, center, false, has_colors);
 
     // Batch Table JSON (empty).
-    let bt_json = "{}";
-    let bt_json_padded = pad_to_4(bt_json);
 
     // Batch Table Binary (empty).
     let bt_binary_len = 0u32;
@@ -75,14 +65,10 @@ pub fn encode_pnts_tile(
     let header = PntsHeader {
         magic: *b"pnts",
         version: 1,
-        byte_length: 28
-            + ft_json_padded.len() as u32
-            + feature_binary_len as u32
-            + bt_json_padded.len() as u32
-            + bt_binary_len,
+        byte_length: 28 + ft_json_padded.len() as u32 + feature_binary_len as u32 + bt_binary_len,
         feature_table_json_byte_length: ft_json_padded.len() as u32,
         feature_table_binary_byte_length: feature_binary_len as u32,
-        batch_table_json_byte_length: bt_json_padded.len() as u32,
+        batch_table_json_byte_length: 0,
         batch_table_binary_byte_length: bt_binary_len,
     };
 
@@ -114,8 +100,7 @@ pub fn encode_pnts_tile(
         buf.extend_from_slice(rgb);
     }
 
-    // Batch Table JSON (padded).
-    buf.extend_from_slice(bt_json_padded.as_bytes());
+    buf.resize(header.byte_length as usize, 0);
 
     debug_assert_eq!(buf.len(), header.byte_length as usize);
 
@@ -189,17 +174,21 @@ impl PntsHeader {
     }
 }
 
-/// Pad a string to a 4-byte boundary with spaces.
-fn pad_to_4(s: &str) -> String {
-    let len = s.len();
-    let pad = (4 - len % 4) % 4;
-    if pad == 0 {
-        s.to_string()
-    } else {
-        let mut padded = s.to_string();
-        padded.extend(std::iter::repeat_n(' ', pad));
-        padded
+/// Positions are center-relative. Align the binary body after the 28-byte header.
+fn feature_table(count: usize, center: [f64; 3], normals: bool, colors: bool) -> String {
+    let mut table =
+        serde_json::json!({"POINTS_LENGTH":count,"RTC_CENTER":center,"POSITION":{"byteOffset":0}});
+    let mut offset = count * 12;
+    if normals {
+        table["NORMAL_OCT16P"] = serde_json::json!({"byteOffset":offset});
+        offset += count * 2;
     }
+    if colors {
+        table["RGB"] = serde_json::json!({"byteOffset":offset});
+    }
+    let mut json = table.to_string();
+    json.extend(std::iter::repeat_n(' ', (8 - (28 + json.len()) % 8) % 8));
+    json
 }
 
 /// Compute padded length for a value that needs 4-byte alignment.
@@ -348,41 +337,23 @@ pub fn encode_pnts_tile_with_normals(
     let color_bytes = if has_colors { num_points * 3 } else { 0 }; // Uint8
 
     // Feature Table Binary body.
-    let feature_binary_len = position_bytes + normal_bytes + color_bytes;
+    let feature_binary_len = (position_bytes + normal_bytes + color_bytes).next_multiple_of(8);
 
     // Feature Table JSON.
-    // Output: {"POSITION":{"byteOffset":0},"NORMAL":{"byteOffset":N},"RGB":{"byteOffset":M}}
-    // In format strings: {{ → literal {, }} → literal }
-    let rgb_json = format!(
-        r#"{{"POSITION":{{"byteOffset":0}},"NORMAL":{{"byteOffset":{pb}}},"RGB":{{"byteOffset":{rb}}}}}"#,
-        pb = position_bytes,
-        rb = position_bytes + normal_bytes
-    );
-    // Output: {"POSITION":{"byteOffset":0},"NORMAL":{"byteOffset":N}}
-    let no_rgb_json = format!(
-        r#"{{"POSITION":{{"byteOffset":0}},"NORMAL":{{"byteOffset":{pb}}}}}"#,
-        pb = position_bytes
-    );
-    let ft_json = if has_colors { rgb_json } else { no_rgb_json };
-    let ft_json_padded = pad_to_4(&ft_json);
+    let ft_json_padded = feature_table(num_points, center, true, has_colors);
 
     // Batch Table JSON (empty).
-    let bt_json = "{}";
-    let bt_json_padded = pad_to_4(bt_json);
+
     let bt_binary_len = 0u32;
 
     // Header (28 bytes).
     let header = PntsHeader {
         magic: *b"pnts",
         version: 1,
-        byte_length: 28
-            + ft_json_padded.len() as u32
-            + feature_binary_len as u32
-            + bt_json_padded.len() as u32
-            + bt_binary_len,
+        byte_length: 28 + ft_json_padded.len() as u32 + feature_binary_len as u32 + bt_binary_len,
         feature_table_json_byte_length: ft_json_padded.len() as u32,
         feature_table_binary_byte_length: feature_binary_len as u32,
-        batch_table_json_byte_length: bt_json_padded.len() as u32,
+        batch_table_json_byte_length: 0,
         batch_table_binary_byte_length: bt_binary_len,
     };
 
@@ -414,7 +385,7 @@ pub fn encode_pnts_tile_with_normals(
     // Feature Table Binary: Normals (Oct16, 2 bytes each)
     for chunk in normals.chunks_exact(3) {
         let encoded = encode_oct16_normal(chunk[0], chunk[1], chunk[2]);
-        buf.extend_from_slice(&encoded.to_le_bytes());
+        buf.extend_from_slice(&encoded.to_be_bytes());
     }
 
     // Feature Table Binary: Colors (Uint8)
@@ -422,8 +393,7 @@ pub fn encode_pnts_tile_with_normals(
         buf.extend_from_slice(rgb);
     }
 
-    // Batch Table JSON (padded).
-    buf.extend_from_slice(bt_json_padded.as_bytes());
+    buf.resize(header.byte_length as usize, 0);
 
     debug_assert_eq!(buf.len(), header.byte_length as usize);
 
@@ -510,9 +480,42 @@ mod tests {
         assert_eq!(header.version, 1);
         assert_eq!(header.byte_length, tile.len() as u32);
         assert!(header.feature_table_json_byte_length > 0);
-        assert_eq!(header.feature_table_binary_byte_length, 12); // 1 point * 3 * 4
-        assert_eq!(header.batch_table_json_byte_length, 4); // "{}" padded to 4
+        assert_eq!(header.feature_table_binary_byte_length, 16); // 1 point * 3 * 4
+        assert_eq!(header.batch_table_json_byte_length, 0);
         assert_eq!(header.batch_table_binary_byte_length, 0);
+    }
+
+    #[test]
+    fn feature_table_matches_payload() {
+        let center = [10., 20., 30.];
+        let xyz = [11., 22., 33.];
+        for rgb in [None, Some(&[1, 2, 3][..])] {
+            for normals in [false, true] {
+                let tile = if normals {
+                    encode_pnts_tile_with_normals(&xyz, &[1., 0., 0.], center, rgb)
+                } else {
+                    encode_pnts_tile(&xyz, center, rgb)
+                }
+                .unwrap();
+                let (header, _) = parse_pnts_header(&tile).unwrap();
+                let end = 28 + header.feature_table_json_byte_length as usize;
+                let json: serde_json::Value = serde_json::from_slice(&tile[28..end]).unwrap();
+                assert_eq!(end % 8, 0);
+                assert_eq!(tile.len() % 8, 0);
+                assert_eq!(json["POINTS_LENGTH"], 1);
+                assert_eq!(json["RTC_CENTER"], serde_json::json!(center));
+                assert_eq!(json.get("NORMAL_OCT16P").is_some(), normals);
+                if normals {
+                    assert_eq!(
+                        &tile[end + 12..end + 14],
+                        &encode_oct16_normal(1., 0., 0.).to_be_bytes()
+                    );
+                }
+                if rgb.is_some() {
+                    assert_eq!(json["RGB"]["byteOffset"], if normals { 14 } else { 12 });
+                }
+            }
+        }
     }
 
     #[test]
@@ -548,7 +551,7 @@ mod tests {
         let (header, _) = parse_pnts_header(&tile).unwrap();
         assert!(header.feature_table_json_byte_length > 0);
         // Binary: 6 floats (positions) + 6 bytes (colors)
-        assert_eq!(header.feature_table_binary_byte_length, 24 + 6);
+        assert_eq!(header.feature_table_binary_byte_length, 32);
 
         // Check RGB bytes at end of feature binary.
         let ft_json_len = pad_len(header.feature_table_json_byte_length) as usize;
@@ -614,7 +617,7 @@ mod tests {
         let positions = vec![42.0f32, -17.5, 100.0];
         let tile = encode_pnts_tile(&positions, [42.0, -17.5, 100.0], None).unwrap();
         let (header, _) = parse_pnts_header(&tile).unwrap();
-        assert_eq!(header.feature_table_binary_byte_length, 12);
+        assert_eq!(header.feature_table_binary_byte_length, 16);
         // Center-relative position should be ~0.
         let ft_json_len = pad_len(header.feature_table_json_byte_length) as usize;
         let x = f32::from_le_bytes(
@@ -717,7 +720,7 @@ mod tests {
         let (header, _) = parse_pnts_header(&tile).unwrap();
         assert_eq!(header.version, 1);
         // Binary: 6 floats (positions) + 4 bytes (normals) = 28
-        assert_eq!(header.feature_table_binary_byte_length, 28);
+        assert_eq!(header.feature_table_binary_byte_length, 32);
     }
 
     #[test]
@@ -730,7 +733,7 @@ mod tests {
 
         let (header, _) = parse_pnts_header(&tile).unwrap();
         // Binary: 24 (positions) + 4 (normals) + 6 (colors) = 34
-        assert_eq!(header.feature_table_binary_byte_length, 34);
+        assert_eq!(header.feature_table_binary_byte_length, 40);
     }
 
     #[test]
@@ -2150,7 +2153,8 @@ mod tileset_tests {
                 let expected = node.point_count as usize * 3 * 4 // positions
                     + node.point_count as usize * 3; // colors
                 assert_eq!(
-                    header.feature_table_binary_byte_length as usize, expected,
+                    header.feature_table_binary_byte_length as usize,
+                    expected.next_multiple_of(8),
                     "tile {} binary size mismatch",
                     i
                 );
