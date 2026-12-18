@@ -7,6 +7,73 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-19
+
+Additive release on top of 0.11.0 — **no breaking API changes**. Ships the
+browser GLB optimizer, local-frame LAS parsing, terrain metric spans, and two
+WebGPU point-cloud demos on the 0.11 API-hygiene line.
+
+### Added
+
+- **`optimizeGlb(bytes, options)`** (root export, `npm/optimize.ts`) — browser
+  GLB optimization for a dedicated worker with `OffscreenCanvas` /
+  `createImageBitmap`: per-primitive QEM reduction (`ratio`, default `1` keeps
+  geometry), embedded JPEG/PNG texture resize (`maxTextureSize`, `jpegQuality`
+  default `0.9`), and `AbortSignal` cancellation. Keeps material assignments
+  across primitives and meshes, shared nodes and node-transform animation,
+  and reports `removedTangents`. Expects one embedded buffer, triangle
+  primitives and dense accessors; skins, morph targets and external images
+  are out of scope.
+- **`parseLasPointsLocal(bytes)` / `LocalLasCloud`** — LAS formats 0–3 read
+  into a local frame: Float64 `origin` (first point) + Float32 `positions`
+  offsets, optional `colors` / `pointCount`, so large projected coordinates
+  stay renderable without Float32 precision loss. `parseLasPoints` still
+  returns absolute Float32 positions.
+- **`terrainMetricSpan(bounds, width, height, projectedMetres)`** — local
+  east/south spans in metres between outer sample centres (WGS84 regional
+  grids up to 5°; `projectedMetres` for projected bounds).
+- **`terrainToGlb(..., projectedMetres?)`** — optional flag (default `false`)
+  to emit terrain meshes from projected metre bounds. Heights are metres,
+  north row first, NoData replaced before export.
+- `npm/package.json` `files` now lists `optimize.js` / `optimize.d.ts`;
+  `npm/README.md` documents the GLB workflow and local-frame LAS usage.
+- `tests/optimize_glb_test.mjs` — multi-primitive material/animation
+  repacking regression for the optimizer.
+
+### Changed
+
+- **GLB ingest → QEM → GLB export keeps appearance.** `parseGlb` retains
+  embedded images, material references and `TEXCOORD_0`; `simplifyMeshQem`
+  interpolates UVs, locks texture seams and material boundaries, rejects
+  inverted or flattened UV collapses, and `result.mesh.toGlb()` writes the
+  materials and embedded textures back (tangents are not exported).
+- **GeoTIFF georeferencing uses real TIFF tags** — bounds are computed from
+  `ModelPixelScale` (33550), `ModelTiepoint` (33922) and
+  `ModelTransformation` (34264), including offsets and rotation; rasters
+  without georeferencing keep the legacy normalized bounds. RasterPixelIsPoint
+  (GeoKey 1025 = 2) is honoured.
+
+### Fixed
+
+- **Big-endian GeoTIFF strip and tile decoding** read floats and 16-bit
+  samples with the file's byte order instead of assuming little-endian; SHORT
+  fields are accepted where u32 tag values are read.
+- **PNTS Feature Table layout** — the Feature Table JSON now declares
+  `POINTS_LENGTH`, `RTC_CENTER`, `POSITION`, `NORMAL_OCT16P` and `RGB` with
+  offsets into a binary body aligned to 8 bytes after the 28-byte header, and
+  the batch table JSON length is `0` instead of a padded `{}`. Header lengths
+  and payload now agree byte-for-byte.
+
+### Demos
+
+- `examples/webgpu-pointcloud-3d/` (#89) — flagship 1M-point 3D viewer:
+  WebGPU compute splat with `atomicStoreMin` (depth in high 32 bits, point id
+  in low 32), automatic three.js WebGL fallback and synced head-to-head,
+  10M/20M stress presets, Smithsonian Open Access CC0 Triceratops hero scene,
+  in-viewport FPS / GPU-pass HUD. Playwright + Node tests.
+- `examples/webgpu-atomic64-lab/` (#88) — disposable WebGPU atomic-vec2u
+  min-max compute-splat lab with conclusion write-up and tests.
+
 ## [0.11.0] - 2026-11-21
 
 0.11 API hygiene toward [ROADMAP_1_0.md](./ROADMAP_1_0.md). If you are upgrading
@@ -778,7 +845,8 @@ py3dtiles, plus credibility cleanup on the docs surface.
 
 ## [0.1.0]: https://github.com/reed-soul/wasm-spatial-core/releases/tag/v0.1.0
 
-[Unreleased]: https://github.com/reed-soul/wasm-spatial-core/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/reed-soul/wasm-spatial-core/compare/v0.11.1...HEAD
+[0.11.1]: https://github.com/reed-soul/wasm-spatial-core/releases/tag/v0.11.1
 [0.11.0]: https://github.com/reed-soul/wasm-spatial-core/releases/tag/v0.11.0
 [0.10.2]: https://github.com/reed-soul/wasm-spatial-core/releases/tag/v0.10.2
 [0.10.0]: https://github.com/reed-soul/wasm-spatial-core/releases/tag/v0.10.0
