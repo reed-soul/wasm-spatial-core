@@ -5,6 +5,7 @@ const GITHUB = 'https://github.com/reed-soul/wasm-spatial-core';
 const NPM = 'https://www.npmjs.com/package/wasm-spatial-core';
 const DOCS = 'https://reed-soul.github.io/wasm-spatial-core/docs/';
 const BENCH = 'https://reed-soul.github.io/wasm-spatial-core/benchmarks/';
+const WORKBENCH = 'https://gis.taoliapp.com/';
 
 const LOGO_SVG = `<svg viewBox="0 0 64 64" aria-hidden="true">
   <defs><linearGradient id="ft-grad" x1="0" y1="0" x2="1" y2="1">
@@ -32,6 +33,7 @@ export function mountFooter(opts = {}) {
         <a href="${NPM}" target="_blank" rel="noopener">npm</a>
         <a href="${DOCS}" target="_blank" rel="noopener">Docs</a>
         <a href="${BENCH}" target="_blank" rel="noopener">Benchmarks</a>
+        <a href="${WORKBENCH}" target="_blank" rel="noopener">GIS Toolbox</a>
         <a href="${GITHUB}/blob/master/LICENSE" target="_blank" rel="noopener">License</a>
       </div>
       <div class="footer-built">Built with Rust + WebAssembly</div>

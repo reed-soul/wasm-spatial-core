@@ -47,12 +47,11 @@ machine.
 
 ## 👥 Adopters
 
-Building something with wasm-spatial-core? Add your project here — open an
+- **[GIS Toolbox](https://gis.taoliapp.com/)** — Browser-based GIS and 3D geospatial workbench using `wasm-spatial-core` for client-side GLB optimization, terrain processing, and local coordinate/format tools.
+
+Building something with `wasm-spatial-core`? Add your project here — open an
 issue using the [feature request template](.github/ISSUE_TEMPLATE/feature_request.md)
 or edit this section directly.
-
-*(No production adopters listed yet — be the first. This section grows as the
-project gets real-world use.)*
 
 ---
 
