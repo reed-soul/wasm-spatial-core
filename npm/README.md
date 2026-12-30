@@ -5,6 +5,8 @@
 [![npm](https://img.shields.io/npm/v/wasm-spatial-core)](https://www.npmjs.com/package/wasm-spatial-core)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
+> **See it in production:** [GIS Toolbox](https://gis.taoliapp.com/) uses `wasm-spatial-core` for zero-upload, in-browser 3D & GIS processing (GLB optimization, terrain, coordinates, and format tools).
+
 ## What you get from `npm install`
 
 The published package is a **prebuilt WASM binary** compiled with
