@@ -4,8 +4,8 @@
 
 <!-- HEAD_TO_HEAD_RESULTS_START -->
 
-**Generated:** 2026-12-18T16:59:50.478Z  
-**Hardware:** AMD EPYC 9V74 80-Core Processor · 4 CPUs · linux/x64  
+**Generated:** 2026-12-30T03:19:39.612Z  
+**Hardware:** AMD EPYC 9V45 96-Core Processor · 4 CPUs · linux/x64  
 **Methodology:** same input bytes, no reprojection, trimmed mean of 5 timed runs after warmup (min/max dropped). Output bytes = sum of generated tile files + tileset.json.
 
 ## bench/head-to-head/fixtures/canonical_500k.las
@@ -13,8 +13,8 @@
 | Engine | Wall time | Peak RSS | Output size | Tiles | Speedup vs wasm |
 |--------|----------|----------|-------------|-------|-----------------|
 | loaders.gl `not-installed` | ❌ @loaders.gl/las not installed: @loaders.gl/las n | — | — | — | — |
-| py3dtiles `--version` | 3.07s | 248MB | 7.6MB | 39 | **37.5×** ⚡ |
-| wasm-spatial-core `0.11.1` | 82ms | 171MB | 5.7MB | 64 | baseline |
+| py3dtiles `--version` | 1.70s | 246MB | 7.6MB | 39 | **37.5×** ⚡ |
+| wasm-spatial-core `0.11.1` | 45ms | 176MB | 5.7MB | 64 | baseline |
 
 <details><summary>Notes</summary>
 
