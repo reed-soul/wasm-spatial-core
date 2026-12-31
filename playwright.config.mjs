@@ -1,10 +1,13 @@
-// Playwright config — W3.6 headless Cesium terrain acceptance test.
+// Playwright config — headless Cesium + WebGPU demo acceptance tests.
 //
-// This is the project's first browser test (introduced here). Scope is
-// intentionally minimal: one spec (tests/cesium-terrain.spec.mjs) proving
-// CesiumTerrainProvider can load our quantized-mesh tiles. The webServer hook
-// runs tests/terrain_tms_server.mjs which generates the TMS pyramid from the
-// current WASM build and serves the repo root + /terrain-tms/* over HTTP.
+// Specs:
+//   - cesium-terrain.spec.mjs  — W3.6 CesiumTerrainProvider quantized-mesh
+//   - cesium-examples.spec.mjs — LAS → 3D Tiles on the live Cesium demos
+//   - webgpu-*.spec.mjs        — WebGPU benches / labs (self-skip without GPU)
+//
+// The webServer hook runs tests/terrain_tms_server.mjs which generates the TMS
+// pyramid from the current WASM build and serves the repo root + /terrain-tms/*
+// over HTTP (examples/, pkg/, fixtures).
 //
 // Local usage:
 //   npm run build:pkg
@@ -19,7 +22,7 @@ const PORT = process.env.TERRAIN_TEST_PORT || 8090;
 
 export default defineConfig({
   testDir: './tests',
-  testMatch: /(cesium-terrain|webgpu-bench|webgpu-atomic64-lab|webgpu-pointcloud-3d)\.spec\.mjs$/,
+  testMatch: /(cesium-terrain|cesium-examples|webgpu-bench|webgpu-atomic64-lab|webgpu-pointcloud-3d)\.spec\.mjs$/,
   // Headless Cesium + WebGL init + tile fetch is slow; give one test plenty
   // of headroom. The per-step waits inside the spec are tighter. The webgpu
   // bench needs even more (10M-point transform + GPU shader compile).

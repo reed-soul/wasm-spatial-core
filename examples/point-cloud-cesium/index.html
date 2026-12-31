@@ -548,6 +548,16 @@ async function initCesium(token) {
     } catch (e) {
       console.warn('World terrain load failed (token may be invalid or offline):', e.message);
     }
+  } else {
+    // Cesium 1.119 defaults to Ion imagery, which 401s without a token and
+    // floods the console. Match cesium-workflow: free OSM/Carto basemap.
+    opts.baseLayer = new Cesium.ImageryLayer(
+      new Cesium.UrlTemplateImageryProvider({
+        url: 'https://basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png',
+        maximumLevel: 19,
+        credit: '© OpenStreetMap contributors © CARTO',
+      }),
+    );
   }
 
   viewer = new Cesium.Viewer('cesiumContainer', opts);
@@ -1024,7 +1034,7 @@ async function loadTilesetFromJson(tilesetJson) {
   const tilesetUrl = URL.createObjectURL(blob);
 
   try {
-    tileset = await Cesium.C3DTileset.fromUrl(tilesetUrl);
+    tileset = await Cesium.Cesium3DTileset.fromUrl(tilesetUrl);
     viewer.scene.primitives.add(tileset);
     viewer.zoomTo(tileset);
     setStatus('Tileset loaded ✓');

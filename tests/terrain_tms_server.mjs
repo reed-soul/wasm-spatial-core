@@ -38,6 +38,8 @@ const MIME = {
   '.tif': 'image/tiff',
   '.tiff': 'image/tiff',
   '.gz': 'application/gzip',
+  '.las': 'application/octet-stream',
+  '.laz': 'application/octet-stream',
 };
 
 function serveStatic(req, res) {

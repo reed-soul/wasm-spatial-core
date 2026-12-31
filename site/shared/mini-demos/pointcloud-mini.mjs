@@ -5,7 +5,7 @@
 //
 // API (v0.7+ getter-based):
 //   parseLasPoints(bytes)  → LasPointCloud with .pointCount getter, .positions getter
-//   generateTileset(cloud, depth) → { tileCount(), ... }
+//   generateTileset(cloud, depth) → { tileCount, ... }  // tileCount is a getter
 
 export function run() {
   const host = document.getElementById('demo-pointcloud');

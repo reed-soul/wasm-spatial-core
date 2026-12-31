@@ -227,6 +227,7 @@ jobs:
 
       # Runs specs via playwright.config.mjs:
       #   - cesium-terrain.spec.mjs (W3.6, always runs)
+      #   - cesium-examples.spec.mjs (LAS → 3D Tiles on Cesium demos)
       #   - webgpu-bench.spec.mjs   (W4, self-skips if no GPU adapter —
       #     ubuntu-latest has no GPU, so this records a SKIP, not a failure)
       #   - webgpu-atomic64-lab.spec.mjs (CPU fixture always; GPU match only

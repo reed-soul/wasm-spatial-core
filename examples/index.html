@@ -1285,7 +1285,9 @@ async function applyPointCloudPipeline(rawPos, rawCol, meta, { skipDecimate = fa
   } catch (e) { /* optional */ }
 
   let tileLine = '';
-  if (usedWasm && outCount > 0) {
+  // Tileset export is independent of voxel decimation — Sample LAS / dropped
+  // files skip decimation for files ≤ 100k but still need a tileset.
+  if (outCount > 0) {
     try {
       const tileStart = performance.now();
       const tileset = generateTileset(
@@ -1377,7 +1379,6 @@ async function loadLasFile(file) {
 }
 
 async function loadLasBytes(bytes, name, fileSize) {
-  const loadId = ++pcLoadToken;
   const res = document.getElementById('pcResult');
   res.innerHTML = `<span class="spinner"></span> Parsing <strong>${name}</strong>…`;
 
@@ -1400,50 +1401,16 @@ async function loadLasBytes(bytes, name, fileSize) {
     }
   }
   const parseMs = performance.now() - parseStart;
-  if (loadId !== pcLoadToken) return;
 
   const rawPos = new Float32Array(cloud.positions);
   const rawCol = cloud.colors ? new Uint8Array(cloud.colors) : null;
   const inputCount = rawPos.length / 3;
 
-  ensurePointCloudViewer();
-  if (!pcViewer) return;
-
-  let colorMode = document.getElementById('pcColorMode').value;
-  if (!rawCol?.length && colorMode === 'original') {
-    colorMode = 'height';
-    document.getElementById('pcColorMode').value = 'height';
-  }
-
-  const pointSize = suggestPointSize(rawPos, parseFloat(document.getElementById('pcPointSize').value));
-  document.getElementById('pcPointSize').value = String(pointSize);
-  pcViewer.setColorMode(colorMode);
-  pcViewer.setPointSize(pointSize);
-  pcViewer.setData(rawPos, rawCol);
-  pcViewer.resetView();
-
-  if (loadId !== pcLoadToken) return;
-
-  let statsLine = '';
-  try {
-    const stats = JSON.parse(pointCloudStats(rawPos));
-    const b = stats.bounds || {};
-    statsLine = `
-<span style="color:var(--cyan)">Bounds (X/Y/Z):</span>
-  [${fmt(b.minX, 2)}, ${fmt(b.maxX, 2)}] / [${fmt(b.minY, 2)}, ${fmt(b.maxY, 2)}] / [${fmt(b.minZ, 2)}, ${fmt(b.maxZ, 2)}]
-<span style="color:var(--purple)">Density:</span> ${stats.density?.toFixed?.(4) ?? '—'} pts/m³`;
-  } catch (e) { /* optional */ }
-
-  res.innerHTML = `
-<span style="color:var(--green)">✓ LAS: ${name}</span>
-
-<span style="color:var(--accent)">Input:</span> ${inputCount.toLocaleString()} points (parse ${fmt(parseMs, 2)} ms · ${formatBytes(fileSize)})
-<span style="color:var(--orange)">Preview:</span> full resolution (no decimation for files ≤ 100k)
-${statsLine}
-
-<span style="color:var(--muted)">Use Synthetic + decimation to benchmark WASM voxel grid.</span>`;
-
-  pcDemoLoaded = true;
+  await applyPointCloudPipeline(rawPos, rawCol, {
+    source: `LAS: ${name}`,
+    parseMs,
+    fileSize,
+  }, { skipDecimate: inputCount <= 100_000 });
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -1608,10 +1575,10 @@ function captureLastTileset(tileset) {
   try {
     lastTileset = {
       json: tileset.tilesetJson(),
-      tileCount: tileset.tileCount(),
-      tileUris: Array.from({ length: tileset.tileCount() }, (_, i) => tileset.tileUri(i)),
+      tileCount: tileset.tileCount,
+      tileUris: Array.from({ length: tileset.tileCount }, (_, i) => tileset.tileUri(i)),
       getTileBytes: (i) => tileset.tile(i),
-      totalBytes: tileset.totalBytes(),
+      totalBytes: tileset.totalBytes,
     };
     document.getElementById('pcExportTiles').disabled = false;
     document.getElementById('pcExportJson').disabled = false;

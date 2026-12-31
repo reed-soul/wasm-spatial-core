@@ -845,14 +845,16 @@
       log('Loading tileset in Cesium...');
 
       try {
-        // Use Cesium3DTileset with our blob URLs
-        const cesiumTileset = await Cesium.C3DTileset.fromUrl(tilesetBlobUrl, {
+        // Cesium 1.119 exports Cesium3DTileset (there is no Cesium.C3DTileset).
+        const cesiumTileset = await Cesium.Cesium3DTileset.fromUrl(tilesetBlobUrl, {
           maximumScreenSpaceError: 16,
           skipLevelOfDetail: false,
         });
         viewer.scene.primitives.add(cesiumTileset);
         lastTilesetPrimitives = cesiumTileset;
         log('Cesium3DTileset loaded successfully', 'ok');
+        await viewer.zoomTo(cesiumTileset);
+        return;
       } catch (err) {
         // If Cesium fails with blob: URLs (some versions have issues),
         // fall back to direct point primitives
@@ -860,7 +862,7 @@
         await loadAsFallbackPrimitives(tileset, bounds);
       }
 
-      // ---- Fly to the data ----
+      // ---- Fly to the data (fallback primitives / non-tileset path) ----
       flyToBounds(bounds);
     }
 

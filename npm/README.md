@@ -69,8 +69,8 @@ const points = core.parseLasPoints(new Uint8Array(lasBuffer));
 
 // 2. Decimate if needed (voxel grid → uniform density)
 const decimated = core.decimateVoxelGrid(
-  points.positions(),
-  points.colors(),
+  points.positions,
+  points.colors,
   1.0  // 1-meter grid
 );
 
@@ -87,7 +87,7 @@ const tileset = core.generateTileset(
 
 // 5. Use with Cesium
 console.log(tileset.tilesetJson());       // tileset.json
-console.log(tileset.tileCount());        // number of .pnts tiles
+console.log(tileset.tileCount);          // number of .pnts tiles (getter)
 const tile0 = tileset.tile(0);           // Uint8Array of first tile
 const bounds0 = tileset.tileBounds(0);  // Float64Array [minX..maxZ]
 
@@ -174,7 +174,7 @@ const visible = core.getVisibleTiles(
 | `encodePntsTile(pos, cx, cy, cz, colors?)` | Encode pnts binary |
 | `generateTileset(pos, maxPts?, maxDepth?, colors?)` | Full tileset |
 | `TilesetResult` | Tileset class |
-| `.tilesetJson()` / `.tileCount()` / `.tile(i)` | Access tiles |
+| `.tilesetJson()` / `.tileCount` / `.tile(i)` | Access tiles |
 | `.tileBounds(i)` / `.tileUri(i)` | Tile metadata |
 
 ### LOD
