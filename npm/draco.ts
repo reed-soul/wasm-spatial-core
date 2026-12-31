@@ -93,9 +93,10 @@ export interface DracoTileResult {
  * A WASM `TilesetResult`-like object (duck-typed for flexibility).
  *
  * Any object that exposes `.tileCount`, `.tile(i)`, and `.tilesetJson()` works.
+ * `tileCount` is a wasm-bindgen getter (a number), not a method.
  */
 export interface TilesetLike {
-  tileCount(): number;
+  readonly tileCount: number;
   tile(index: number): Uint8Array;
   tilesetJson(): string;
 }
@@ -497,7 +498,7 @@ export function compressTilesetWithDraco(
   encoderModule: any,
   options: DracoCompressOptions = {}
 ): DracoTileResult[] {
-  const count = tileset.tileCount();
+  const count = tileset.tileCount;
   const results: DracoTileResult[] = [];
 
   for (let i = 0; i < count; i++) {

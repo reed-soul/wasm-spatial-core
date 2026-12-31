@@ -36,8 +36,8 @@ machine.
   // User drops a LAS file → parse → octree → 3D Tiles.
   // All in the browser. Bytes never touch a server.
   const cloud = parsePointCloudAuto(lasFileBytes);
-  const tileset = generateTileset(cloud.positions(), 50000, 10);
-  // → { tilesetJson, tiles: Uint8Array[], ... } — feed straight into Cesium.C3DTileset
+  const tileset = generateTileset(cloud.positions, 50000, 10);
+  // → { tilesetJson, tiles: Uint8Array[], ... } — feed straight into Cesium.Cesium3DTileset
 </script>
 ```
 
@@ -66,7 +66,7 @@ If you've ever tried to view a customer's LAS scan in Cesium, you've hit one of:
 
 `wasm-spatial-core` is a Rust → WebAssembly engine that does the whole
 **LAS → octree → 3D Tiles** pipeline client-side. The output is byte-compatible
-with what `Cesium.C3DTileset` consumes — so you can build a zero-backend,
+with what `Cesium.Cesium3DTileset` consumes — so you can build a zero-backend,
 zero-upload Cesium viewer that runs on a static host.
 
 | | Cesium ion (SaaS) | Desktop tools | **wasm-spatial-core** |
@@ -132,10 +132,10 @@ await init();
 
 // 1. User drops a .las file. Parse it.
 const cloud = parsePointCloudAuto(lasFileBytes);
-// cloud.positions() → Float32Array [x,y,z, ...]
+// cloud.positions → Float32Array [x,y,z, ...]
 
 // 2. Build octree → 3D Tiles (pnts + tileset.json).
-const tileset = generateTileset(cloud.positions(), 50000 /* max pts/node */, 10 /* depth */);
+const tileset = generateTileset(cloud.positions, 50000 /* max pts/node */, 10 /* depth */);
 // tileset.tilesetJson() → string
 // tileset.tile(i)      → Uint8Array (one pnts blob per tile)
 
@@ -146,7 +146,7 @@ for (let i = 0; i < tileset.tileCount; i++) {
   json.root.content.uri = json.root.content.uri.replace(`tile_${i}.pnts`, url);
   // (in practice, walk the tree and rewrite each leaf's content.uri)
 }
-const cesiumTileset = await Cesium.C3DTileset.fromUrl(
+const cesiumTileset = await Cesium.Cesium3DTileset.fromUrl(
   URL.createObjectURL(new Blob([JSON.stringify(json)], { type: 'application/json' })),
 );
 viewer.scene.primitives.add(cesiumTileset);
@@ -332,18 +332,18 @@ const wasm = await loadSpatialCore();
 
 // Auto-detect format
 const cloud = wasm.parsePointCloudAuto(bytes);
-console.log(cloud.count());        // point count
-console.log(cloud.positions());    // Float32Array [x,y,z,...]
-console.log(cloud.colors());       // Uint8Array [r,g,b,...] | null
+console.log(cloud.pointCount);     // point count (getter)
+console.log(cloud.positions);      // Float32Array [x,y,z,...]
+console.log(cloud.colors);         // Uint8Array [r,g,b,...] | null
 
 // Octree
-const octree = wasm.buildOctree(cloud.positions(), 50000, 10);
+const octree = wasm.buildOctree(cloud.positions, 50000, 10);
 console.log(octree.nodeCount());   // node count
-console.log(octree.depth());       // tree depth
+console.log(octree.depth);         // tree depth (getter)
 
 // 3D Tiles tileset
-const tileset = wasm.generateTileset(cloud.positions(), 50000, 10);
-console.log(tileset.tileCount());  // tile count
+const tileset = wasm.generateTileset(cloud.positions, 50000, 10);
+console.log(tileset.tileCount);  // tile count (wasm-bindgen getter)
 console.log(tileset.tilesetJson()); // tileset.json string
 ```
 

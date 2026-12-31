@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Cesium demos called a class Cesium 1.119 does not export.**
+  `examples/point-cloud-cesium/` and `examples/cesium-workflow/` used
+  `Cesium.C3DTileset.fromUrl`. The CDN build those pages load (1.119) exports
+  `Cesium.Cesium3DTileset` only, so dropping a LAS file threw
+  `Cannot read properties of undefined (reading 'fromUrl')`. README snippets
+  used the same name. The no-token Cesium viewer now uses the same free
+  OSM/Carto basemap as the workflow demo so Ion 401s no longer fill the
+  console.
+- **Demo hub Sample LAS treated `TilesetResult` getters as methods.**
+  `examples/index.html` called `tileset.tileCount()` / `tileset.totalBytes()`,
+  which throws `tileset.tileCount is not a function` (`tileCount` and
+  `totalBytes` are wasm-bindgen getters). The workbench now also generates a
+  tileset for Sample LAS / dropped files (not only the synthetic path).
+  `npm/draco` had the same getter/method mismatch.
+
 ## [0.11.1] - 2026-12-19
 
 Additive release on top of 0.11.0 — **no breaking API changes**. Ships the

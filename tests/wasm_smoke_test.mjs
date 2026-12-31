@@ -230,6 +230,16 @@ async function main() {
   console.log('\n🧱 3D Tiles:');
   assert(typeof mod.encodeB3dmTile === 'function', 'encodeB3dmTile exists');
   assert(typeof mod.generateTileset === 'function', 'generateTileset exists');
+  const tilesetSmoke = mod.generateTileset(
+    new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]),
+    50_000,
+    4,
+  );
+  assert(typeof tilesetSmoke.tileCount === 'number', `tileCount is a getter, not a method (got ${typeof tilesetSmoke.tileCount})`);
+  assert(typeof tilesetSmoke.tileCount !== 'function', 'tileCount must not be callable');
+  assert(typeof tilesetSmoke.totalBytes === 'number', `totalBytes is a getter (got ${typeof tilesetSmoke.totalBytes})`);
+  assert(tilesetSmoke.tileCount >= 1, `generateTileset produced ${tilesetSmoke.tileCount} tiles`);
+  tilesetSmoke.free?.();
 
   // ── Vector Tiles ──
   console.log('\n🗺️ Vector Tiles:');
